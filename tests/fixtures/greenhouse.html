@@ -1,0 +1,36 @@
+<!doctype html><title>Job Application</title>
+<p>Thank you for your interest in Acme.</p>
+<form id="f" novalidate>
+  <div class="field-wrapper"><label for="first_name">First Name<span>*</span></label><input id="first_name" aria-required="true"></div>
+  <div class="field-wrapper"><label for="last_name">Last Name<span>*</span></label><input id="last_name" aria-required="true"></div>
+  <div class="field-wrapper"><label for="email">Email<span>*</span></label><input id="email" aria-required="true"></div>
+  <div class="field-wrapper"><label for="phone">Phone<span>*</span></label><input id="phone" type="tel" aria-required="true"></div>
+  <div class="file-upload" role="group" aria-labelledby="rl"><div id="rl">Resume/CV<span>*</span></div>
+    <input type="file" id="resume" style="position:absolute;width:1px;height:1px;opacity:0"><span id="fname"></span></div>
+  <div class="field-wrapper"><label id="q1l" for="q1">Will you now or in the future require visa sponsorship to work in the United States?<span>*</span></label>
+    <div class="select__control"><div class="select__single-value"></div><input id="q1" role="combobox" aria-required="true" aria-labelledby="q1l"></div></div>
+  <div class="field-wrapper"><label for="q2">Do you have any relatives employed by Acme?<span>*</span></label>
+    <select id="q2" aria-required="true"><option value="">Select</option><option>Yes</option><option>No</option></select></div>
+  <div class="field-wrapper" id="extra" hidden><label for="q3">Name them<span>*</span></label><input id="q3" aria-required="true"></div>
+  <div style="position:absolute;left:-9999px"><label for="trap">Leave this empty</label><input id="trap"></div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+$('resume').onchange = e => $('fname').textContent = e.target.files[0].name;
+$('q2').onchange = e => $('extra').hidden = e.target.value !== 'Yes';
+const box = $('q1'), value = box.previousElementSibling;
+const close = () => document.querySelectorAll('.menu').forEach(m => m.remove());
+box.onclick = () => { close(); const m = document.createElement('div'); m.className = 'menu'; m.setAttribute('role', 'listbox');
+  for (const t of ['Yes', 'No']) { const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = t;
+    o.onclick = () => { value.textContent = t; close(); }; m.append(o); } box.closest('.field-wrapper').append(m); };
+document.addEventListener('keydown', e => e.key === 'Escape' && close());
+$('f').onsubmit = async e => { e.preventDefault();
+  const data = Object.fromEntries(['first_name','last_name','email','phone','q2','q3','trap'].map(i => [i, $(i).value]));
+  data.q1 = value.textContent; data.resume = $('resume').files[0]?.name || '';
+  await fetch('/submitted', {method: 'POST', body: JSON.stringify(data)});
+  const mode = new URLSearchParams(location.search).get('mode');
+  if (mode === 'silent') return;
+  if (mode === 'code') { document.body.insertAdjacentHTML('beforeend', '<p>Enter the security code we emailed you</p>'); return; }
+  document.body.innerHTML = '<h1>Thank you for applying</h1>'; };
+</script>

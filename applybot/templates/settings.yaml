@@ -1,0 +1,29 @@
+# What to look for.
+term: Summer 2027
+categories: [Software, AI/ML/Data, Quant]
+degree: Bachelor's
+us_only: true
+max_age_days: 2            # ignore older postings when finding jobs automatically
+title_include: ""          # optional regular expression a title must match
+title_exclude: "ph\\.?d|mba|master'?s only"
+skip_companies: []
+
+# Company boards checked directly, which finds jobs hours before the shared feed does.
+# Use the name in the board's link: job-boards.greenhouse.io/<name>, jobs.ashbyhq.com/<name>.
+watch:
+  greenhouse: []
+  ashby: []
+  lever: []
+
+feed_url: https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json
+feed_minutes: 30
+watch_minutes: 10
+
+# Limits.
+max_prepared_per_day: 25
+max_submitted_per_day: 15
+
+# The browser. `chrome` is your installed Google Chrome; empty uses Playwright's Chromium.
+browser_channel: chrome
+browser_path: ""           # or the full path of another Chromium-based browser
+port: 8765

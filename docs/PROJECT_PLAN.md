@@ -258,6 +258,10 @@ Fill the application form from the master profile, ATS-aware, and stop at a huma
   phone, LinkedIn/GitHub URLs, GPA, major, grad date, full work history, projects, skills, work-auth +
   sponsorship status, EEO answers (decided once), and a library of canned long-form answers ("Why this
   company?", "Technical challenge", "Teamwork"). One source of truth for all submission paths.
+> **Correction (2026-12-28):** Tier 1 below is not possible as written. The Greenhouse and Lever POST
+> endpoints need the employer's API key. `applybot/` fills the hosted form in a browser instead and submits
+> only what I approve. The Greenhouse ToS note below still applies: check it before relying on this heavily.
+
 - **Tiered submission:**
   - **Tier 1 — Full-auto (where safe):** for Greenhouse/Lever where CAPTCHA is absent, a Python script
     GETs the question schema, maps the profile, and POSTs the application

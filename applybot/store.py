@@ -1,0 +1,146 @@
+"""Local job queue. One SQLite file in your private folder."""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+# new        found or pasted, form not read yet
+# questions  read, but some required answers are missing
+# ready      complete, waiting for your approval
+# approved   you approved this exact set of answers
+# submitting the button is about to be, or has been, pressed
+# submitted  the site confirmed it (or you said so)
+# yours      open the page and finish by hand
+# check      submit was pressed but no confirmation was seen. Never retried by itself.
+# failed     something broke before submitting; safe to retry
+# skipped    you said no, or a filter did
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, ats TEXT NOT NULL, board TEXT, job_id TEXT,
+  company TEXT NOT NULL, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL, apply_url TEXT NOT NULL, source TEXT NOT NULL,
+  posted_at REAL, found_at REAL NOT NULL, updated_at REAL NOT NULL, prepared_at REAL, submitted_at REAL,
+  status TEXT NOT NULL DEFAULT 'new', note TEXT NOT NULL DEFAULT '',
+  answers TEXT NOT NULL DEFAULT '[]', approved_hash TEXT, resume TEXT, resume_hash TEXT);
+CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status);
+CREATE TABLE IF NOT EXISTS saved (scope TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+def file_hash(path: str | Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def plan_hash(answers: list[dict], resume_hash: str) -> str:
+    """Fingerprint of exactly what you approved: every question, answer, and the résumé file."""
+    body = [[a["key"], a["kind"], a["options"], a["value"]] for a in answers]
+    return hashlib.sha256(json.dumps([body, resume_hash]).encode()).hexdigest()
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.path = path
+        with self.db() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+        path.chmod(0o600)
+
+    @contextmanager
+    def db(self):
+        conn = sqlite3.connect(self.path, timeout=15)
+        conn.row_factory = sqlite3.Row
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _job(row) -> dict | None:
+        if row is None:
+            return None
+        job = dict(row)
+        job["answers"] = json.loads(job["answers"])
+        return job
+
+    def add(self, link, *, company: str, title: str, url: str, source: str,
+            location: str = "", posted_at: float | None = None) -> int | None:
+        """Queue a job. Returns None when it is already known."""
+        now = time.time()
+        with self.db() as db:
+            cur = db.execute(
+                "INSERT OR IGNORE INTO jobs (key, ats, board, job_id, company, title, location, url, apply_url,"
+                " source, posted_at, found_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (link.key, link.ats, link.board, link.job_id, company, title, location, url, link.apply_url,
+                 source, posted_at, now, now))
+            return cur.lastrowid if cur.rowcount else None
+
+    def get(self, job_id: int) -> dict | None:
+        with self.db() as db:
+            return self._job(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+
+    def by_key(self, key: str) -> dict | None:
+        with self.db() as db:
+            return self._job(db.execute("SELECT * FROM jobs WHERE key=?", (key,)).fetchone())
+
+    def list(self, *statuses: str, limit: int = 200) -> list[dict]:
+        marks = ",".join("?" * len(statuses))
+        with self.db() as db:
+            rows = db.execute(f"SELECT * FROM jobs WHERE status IN ({marks}) ORDER BY updated_at DESC LIMIT ?",
+                              (*statuses, limit)).fetchall()
+        return [self._job(r) for r in rows]
+
+    def next(self, status: str) -> dict | None:
+        """Links you pasted come first, then the newest postings."""
+        with self.db() as db:
+            return self._job(db.execute(
+                "SELECT * FROM jobs WHERE status=? ORDER BY source='you' DESC, COALESCE(posted_at, found_at) DESC"
+                " LIMIT 1", (status,)).fetchone())
+
+    def move(self, job_id: int, to: str, *, only_from: tuple[str, ...] | None = None, **fields) -> bool:
+        """Change status in one atomic step. False when the job was no longer where we thought."""
+        fields = {**fields, "status": to, "updated_at": time.time()}
+        if "answers" in fields:
+            fields["answers"] = json.dumps(fields["answers"])
+        sets = ",".join(f"{name}=?" for name in fields)
+        where, args = "id=?", [*fields.values(), job_id]
+        if only_from:
+            where += f" AND status IN ({','.join('?' * len(only_from))})"
+            args += only_from
+        with self.db() as db:
+            return db.execute(f"UPDATE jobs SET {sets} WHERE {where}", args).rowcount == 1
+
+    def count_since(self, column: str, since: float) -> int:
+        assert column in ("prepared_at", "submitted_at")
+        with self.db() as db:
+            return db.execute(f"SELECT COUNT(*) FROM jobs WHERE {column} >= ? AND source != 'you'"
+                              if column == "prepared_at" else
+                              f"SELECT COUNT(*) FROM jobs WHERE {column} >= ?", (since,)).fetchone()[0]
+
+    def applied_to(self, company: str, except_id: int) -> list[dict]:
+        with self.db() as db:
+            return [dict(r) for r in db.execute(
+                "SELECT id, title, status FROM jobs WHERE lower(company)=lower(?) AND id!=?"
+                " AND status IN ('submitted','check','submitting')", (company, except_id))]
+
+    def saved(self) -> dict:
+        with self.db() as db:
+            return {r["scope"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM saved")}
+
+    def save_answer(self, scope: str, value) -> None:
+        with self.db() as db:
+            db.execute("INSERT OR REPLACE INTO saved VALUES (?,?)", (scope, json.dumps(value)))
+
+    def meta(self, name: str, default=None):
+        with self.db() as db:
+            row = db.execute("SELECT value FROM meta WHERE name=?", (name,)).fetchone()
+        return json.loads(row["value"]) if row else default
+
+    def set_meta(self, name: str, value) -> None:
+        with self.db() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (name, json.dumps(value)))

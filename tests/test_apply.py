@@ -1,0 +1,173 @@
+"""End to end in a real browser, against local copies of the forms."""
+import pytest
+
+from applybot.store import file_hash, plan_hash
+from applybot.web import create
+from applybot.worker import Worker
+
+
+@pytest.fixture
+def worker(cfg, store):
+    with Worker(cfg, store, headless=True) as w:
+        yield w
+
+
+@pytest.fixture
+def client(cfg, store):
+    app = create(cfg, store)
+    client = app.test_client()
+    base = f"http://localhost:{cfg.settings['port']}"
+    page = client.get("/", base_url=base).get_data(as_text=True)
+    token = page.split('name="token" value="')[1].split('"')[0]
+
+    def post(path, **data):
+        return client.post(path, data={"token": token, **data}, base_url=base)
+    post.raw, post.base = client, base
+    return post
+
+
+def form_data(job, **by_label):
+    out = {}
+    for i, a in enumerate(job["answers"]):
+        value = by_label.get(a["label"], a["value"])
+        if value is not None and a["kind"] != "file":
+            out[f"a{i}"] = value
+    return out
+
+
+def index_of(job, label):
+    return next(i for i, a in enumerate(job["answers"]) if a["label"] == label)
+
+
+REL = "Do you have any relatives employed by Acme?"
+
+
+def test_greenhouse_asks_then_submits_only_after_approval(worker, store, client, add, site):
+    job_id = add("greenhouse.html", "greenhouse")
+    assert worker.step() == "questions"
+    job = store.get(job_id)
+    values = {a["label"]: a["value"] for a in job["answers"]}
+    assert values["First Name"] == "Sam"
+    assert values["Will you now or in the future require visa sponsorship to work in the United States?"] == "No"
+    assert values[REL] is None
+    assert "Leave this empty" not in values  # the hidden trap field
+
+    client(f"/job/{job_id}/save", do="approve", **form_data(job))  # still incomplete: must not go through
+    assert store.get(job_id)["status"] == "questions"
+    client(f"/job/{job_id}/save", do="save", **form_data(job, **{REL: "No"}))
+    assert store.get(job_id)["status"] == "ready"
+    assert worker.step() is None and site.received == []  # ready is not approved
+
+    client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id)))
+    assert worker.step() == "submitted"
+    assert len(site.received) == 1
+    sent = site.received[0]
+    assert (sent["first_name"], sent["q1"], sent["q2"], sent["trap"], sent["resume"]) == ("Sam", "No", "No", "", "resume.pdf")
+    assert worker.step() is None and len(site.received) == 1
+
+
+def test_ashby(worker, store, client, add, site):
+    job_id = add("ashby.html", "ashby")
+    assert worker.step() == "questions"
+    job = store.get(job_id)
+    assert [a["label"] for a in job["answers"] if a["required"] and not a["value"]] == ["Why Acme?"]
+    data = form_data(job, **{"Why Acme?": "Real reasons."})
+    data[f"a{index_of(job, 'Which languages do you use?')}"] = ["Python"]
+    client(f"/job/{job_id}/save", do="approve", **data)
+    assert worker.step() == "submitted"
+    assert site.received == [dict(name="Sam Lee", email="sam@example.com", auth=True, year="2028", python=True, go=False,
+                                  why="Real reasons.", resume="resume.pdf")]
+
+
+def test_answer_that_reveals_a_new_question_comes_back_to_you(worker, store, client, add, site):
+    job_id = add("greenhouse.html", "greenhouse")
+    worker.step()
+    client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "Yes"}))
+    assert worker.step() == "new" and site.received == []
+    client(f"/job/{job_id}/save", do="save")
+    assert store.get(job_id)["note"]
+
+
+def test_changed_form_is_not_submitted(worker, store, client, add, site):
+    html = (__import__("pathlib").Path(__file__).parent / "fixtures/greenhouse.html").read_text()
+    site.pages["live.html"] = html
+    job_id = add("live.html", "greenhouse")
+    worker.step()
+    client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "No"}))
+    site.pages["live.html"] = html.replace("relatives employed by Acme", "felony convictions")
+    assert worker.step() == "new" and site.received == []
+    assert store.get(job_id)["approved_hash"] is None
+
+
+def test_changed_resume_or_answers_void_the_approval(cfg, worker, store, client, add, site):
+    for tamper in ("resume", "answers"):
+        job_id = add(f"greenhouse.html?{tamper}", "greenhouse")
+        worker.step()
+        client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "No"}))
+        if tamper == "resume":
+            (cfg.home / "resume.pdf").write_bytes(b"%PDF-1.4 different")
+        else:
+            answers = store.get(job_id)["answers"]
+            answers[0]["value"] = "Mallory"
+            store.move(job_id, "approved", answers=answers)
+        assert worker.step() == "new" and site.received == []
+        store.move(job_id, "skipped")
+
+
+def test_no_confirmation_is_never_retried(worker, store, client, add, site, monkeypatch):
+    from applybot import form
+    real = form.press_submit
+    monkeypatch.setattr(form, "press_submit", lambda page: real(page, wait_ms=1500))
+    job_id = add("greenhouse.html?mode=silent", "greenhouse")
+    worker.step()
+    client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "No"}))
+    assert worker.step() == "check"
+    assert worker.step() is None and len(site.received) == 1
+
+
+def test_emailed_code_is_handed_to_you(worker, store, client, add):
+    job_id = add("greenhouse.html?mode=code", "greenhouse")
+    worker.step()
+    client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "No"}))
+    assert worker.step() == "yours"
+
+
+def test_lever_is_filled_but_never_submitted(worker, store, client, add, site):
+    job_id = add("greenhouse.html", "lever")
+    worker.step()
+    client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "No"}))
+    assert worker.step() == "yours" and site.received == []
+    assert worker.open_pages[job_id].locator("#first_name").input_value() == "Sam"
+
+
+def test_crash_during_submit_is_not_retried(cfg, store, add):
+    job_id = add("greenhouse.html", "greenhouse")
+    store.move(job_id, "submitting")
+    Worker(cfg, store)
+    assert store.get(job_id)["status"] == "check"
+
+
+def test_daily_limit(cfg, worker, store, add, site):
+    cfg.settings["max_submitted_per_day"] = 0
+    job_id = add("greenhouse.html", "greenhouse")
+    worker.step()
+    job = store.get(job_id)
+    store.move(job_id, "approved", approved_hash=plan_hash(job["answers"], file_hash(job["resume"])))
+    assert worker.step() is None and site.received == []
+
+
+def test_other_websites_cannot_approve(store, client, add):
+    job_id = add("greenhouse.html", "greenhouse")
+    store.move(job_id, "ready")
+    path = f"/job/{job_id}/save"
+    assert client.raw.post(path, data={"do": "approve"}, base_url=client.base).status_code == 403
+    assert client.raw.get("/", base_url="http://evil.example:8765").status_code == 403
+    assert store.get(job_id)["status"] == "ready"
+
+
+def test_remembered_answer_completes_other_waiting_jobs(worker, store, client, add):
+    first, second = add("greenhouse.html?1", "greenhouse"), add("greenhouse.html?2", "greenhouse")
+    worker.step(), worker.step()
+    job = store.get(first)
+    client(f"/job/{first}/save", do="save", **{f"r{index_of(job, REL)}": "company"}, **form_data(job, **{REL: "No"}))
+    assert store.get(second)["status"] == "ready"
