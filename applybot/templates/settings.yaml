@@ -7,6 +7,7 @@ max_age_days: 2            # ignore older postings when finding jobs automatical
 title_include: ""          # optional regular expression a title must match
 title_exclude: "ph\\.?d|mba|master'?s only"
 skip_companies: []
+already_applied: []        # links to jobs you applied to before using this, so they are never queued
 
 # Company boards checked directly, which finds jobs hours before the shared feed does.
 # Use the name in the board's link: job-boards.greenhouse.io/<name>, jobs.ashbyhq.com/<name>.

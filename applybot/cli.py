@@ -74,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{len(items)} matching jobs")
             return 0
         store = Store(cfg.home / "applybot.db")
+        finder.record_past(store, cfg.settings["already_applied"] or [])
         if args.command == "add":
             for url in args.links:
                 print(f"{url}: {finder.add_link(store, url)[1]}")

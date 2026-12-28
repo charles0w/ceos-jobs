@@ -117,7 +117,8 @@ class Resolver:
                 raw = raw.replace("{company}", self.company) if isinstance(raw, str) else raw
                 if (value := self._fit(f, raw)) is not None:
                     return made(value, "answers.yaml")
-        if (value := self._fit(f, self._known(norm(f.label), f))) is not None:
+        # A lone tick box is a consent or a statement of fact. That is never ours to give.
+        if f.kind != "checkbox" and (value := self._fit(f, self._known(norm(f.label), f))) is not None:
             return made(value, "profile")
         return made(None, "blank")
 
@@ -196,7 +197,8 @@ class Resolver:
 
         # Education.
         if short and has(r"^(school|university|college|school name|university name|current (school|university))$"
-                         r"|^(which|what) (school|university|college)"):
+                         r"|^(which|what) (school|university|college)") \
+                or has(r"^what is (the name of )?your (current )?(school|university|college)$"):
             return edu.get("school")
         if short and has(r"^(degree|degree type|current degree)$"):
             return edu.get("degree")
@@ -225,8 +227,9 @@ class Resolver:
             return avail.get("start_date")
         if has(r"willing to relocate|open to relocat|able to relocate") and not has(r"\bnot\b|\bunable\b| and "):
             return avail.get("relocate")
-        if has(r"(previously|ever|currently) (been )?(employed|worked|work)\b") and self.past:
-            return self._worked_here(q)
+        if self.past and (m := re.search(r"^(?:have|were|did) you (?:(?:previously|ever|been) )*(?:employed|worked|work) "
+                                         r"(?:(?:by|at|for|with|here) ?)+(.*)$", q)):
+            return self._worked_here(m[1].strip())
         return None
 
     def _eligibility(self, q: str):
@@ -246,7 +249,8 @@ class Resolver:
         if has(r"sponsor|\bvisa\b"):
             if has(r"without.*(sponsor|visa)"):
                 return None if authorized is None or sponsor is None else authorized and not sponsor
-            if has(r"which|what|type of|if (yes|so)|status|hold"):
+            # "sponsorship for employment visa status" is a yes/no question; "your visa status" is not.
+            if has(r"which|what|type of|if (yes|so)|\bhold\b") or (has(r"status") and not has(r"requir|need")):
                 return None
             return sponsor if has(r"requir|need") else None
         if has(r"\bu\.?s\.? person|citizen"):
@@ -258,15 +262,23 @@ class Resolver:
             return None
         return authorized
 
-    def _worked_here(self, q: str):
-        ours = {norm(name) for name in self.past}
+    def _worked_here(self, place: str):
+        """Only the plain question. "A competitor of", "or its affiliates" and the like are yours to judge."""
         company = norm(self.company)
-        if not company or company not in q and not re.search(r"\b(here|us|this company|our company)\b", q):
+        if not company or place not in ("", "us", "this company", "our company", company, f"{company} before"):
             return None
-        # A partial overlap ("ICONIQ" vs "ICONIQ Capital") is a yes-or-no only you can settle.
-        if any(company in name or name in company for name in ours):
+        # A partial overlap ("Initech" vs "Initech Capital") is a yes-or-no only you can settle.
+        if any(company in name or name in company for name in map(norm, self.past)):
             return None
         return False
+
+
+def drop_job_dates(answers: list[Answer]) -> None:
+    """Work-history sections reuse "Start date year" and friends. Do not put school dates there."""
+    if any(re.search(r"^(company|employer)( name)?$|^(job )?title$", norm(a.label)) for a in answers):
+        for a in answers:
+            if a.source == "profile" and re.search(r"^(start|end)( date)? (month|year)$", norm(a.label)):
+                a.value, a.source = None, "blank"
 
 
 def missing(answers: list[dict]) -> list[dict]:

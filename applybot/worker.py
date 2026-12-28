@@ -11,7 +11,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 from . import form, links
-from .answers import Resolver, missing
+from .answers import Resolver, drop_job_dates, missing
 from .config import Config, ConfigError
 from .store import Store, file_hash, plan_hash
 
@@ -30,7 +30,9 @@ def notify(text: str) -> None:
 
 def resolve(cfg: Config, store: Store, job: dict, fields) -> list[dict]:
     r = Resolver(cfg.profile, cfg.answers, store.saved(), job["company"], job["location"])
-    return [r.answer(f).dump() for f in fields]
+    answers = [r.answer(f) for f in fields]
+    drop_job_dates(answers)
+    return [a.dump() for a in answers]
 
 
 def refresh_waiting(cfg: Config, store: Store) -> None:
@@ -115,6 +117,7 @@ class Worker:
         try:
             self._open(page, job)
             answers: list[dict] = []
+            trouble: list[str] = []
             for _ in range(4):  # answering one question can reveal another
                 fields = form.read(page)
                 if not fields:
@@ -122,13 +125,13 @@ class Worker:
                 if [f.key for f in fields] == [a["key"] for a in answers]:
                     break
                 answers = resolve(self.cfg, self.store, job, fields)
-                form.fill(page, fields, answers, resume=None)
+                trouble = form.fill(page, fields, answers, resume=None)
             resume = self.cfg.resume_for(job["title"])
             page.screenshot(path=self.shots / f"{job['id']}-preview.png", full_page=True)
             status = "questions" if missing(answers) else "ready"
             self.store.move(job["id"], status, only_from=("new",), answers=answers, resume=str(resume),
                             resume_hash=file_hash(resume), prepared_at=time.time(), approved_hash=None,
-                            note=job["note"])
+                            note=" ".join(x for x in (job["note"], "Preview: " + "; ".join(trouble) if trouble else "") if x))
         except (form.FormError, ConfigError, OSError) as err:
             status = self._fail(job, str(err), "new")
         except Exception as err:
@@ -156,7 +159,11 @@ class Worker:
                 fields = form.read(page)
                 if any(self._differs(f, plan.get(f.key)) for f in fields):
                     return self._again(job, "The form changed after you approved. Please review again.")
-                form.fill(page, fields, job["answers"], resume)
+                trouble = form.fill(page, fields, job["answers"], resume)
+                if trouble:
+                    keep = True
+                    return self._hand_over(job, page, "Not submitted: " + "; ".join(trouble) +
+                                           ". Fix it and submit in the browser window, then mark it submitted here.")
                 if {f.key for f in form.read(page)} == {f.key for f in fields}:
                     break
             if {f.key for f in fields} != set(plan):

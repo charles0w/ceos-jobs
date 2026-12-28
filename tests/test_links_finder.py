@@ -58,3 +58,11 @@ def test_one_bad_source_does_not_stop_the_rest(cfg, store, monkeypatch):
 def test_eu_greenhouse_stays_on_the_eu_site():
     assert links.parse("https://job-boards.eu.greenhouse.io/imc/jobs/49").apply_url.startswith(
         "https://job-boards.eu.greenhouse.io/")
+
+
+def test_past_applications_are_never_queued_again(store):
+    url = f"https://jobs.ashbyhq.com/acme/{U}"
+    finder.record_past(store, [url])
+    finder.record_past(store, [url])
+    job_id, message = finder.add_link(store, url + "/application")
+    assert "submitted" in message and store.get(job_id)["status"] == "submitted"

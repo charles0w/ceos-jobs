@@ -32,7 +32,8 @@
   const tag = el => { el.setAttribute('data-applybot', String(++serial)); return `[data-applybot="${serial}"]`; };
   const push = (el, raw, kind, required, options = []) => {
     const label = strip(raw);
-    if (!label) { out.push({label: '(question with no label)', kind, required, options, n: counts._ = (counts._ || 0) + 1, selector: tag(el), unreadable: true}); return; }
+    // A question we cannot read must reach you, never slip through as an optional blank.
+    if (!label) return push(el, '(question with no label, see the preview)', kind, kind !== 'file', options);
     const id = label.toLowerCase(); counts[id] = counts[id] || 0;
     out.push({label, kind, required: required || starred(raw), options, n: counts[id]++, selector: tag(el)});
   };
@@ -43,9 +44,10 @@
     el.getAttribute('aria-hidden') !== 'true');
 
   for (const el of controls) {
-    if (seen.has(el)) continue;
+    if (seen.has(el) || el.closest('[class*=autofill-uploader],[class*=autofillPane]')) continue;
     const req = el.required || el.getAttribute('aria-required') === 'true';
-    const box = el.closest(BOX);
+    // Ashby wraps Yes/No buttons in an inner group with no title, so prefer the outer question box.
+    const box = el.closest('[data-field-path]') || el.closest(BOX);
 
     if (el.type === 'file') { push(el, title(el.closest('[data-field-path],.file-upload,.field,.application-question,[role=group]')) || own(el), 'file', req || markedRequired(box)); continue; }
 

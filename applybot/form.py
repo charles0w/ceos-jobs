@@ -17,6 +17,11 @@ CHALLENGE = ('iframe[src*="recaptcha"][src*="bframe"], iframe[src*="hcaptcha"][s
              ' iframe[title*="challenge" i]')
 
 
+def loose(text: str) -> str:
+    """Ignore punctuation: "University of California, Berkeley" is "University of California - Berkeley"."""
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
 class FormError(Exception):
     """The form could not be read or filled exactly as planned. Nothing was submitted."""
 
@@ -25,7 +30,6 @@ def read(page) -> list[Field]:
     """Every question on the page, with the choices each dropdown offers."""
     fields = []
     for raw in page.evaluate(SCAN):
-        raw.pop("unreadable", None)
         f = Field(**raw)
         if f.kind == "combobox":
             f.options = _peek(page, f)
@@ -49,8 +53,11 @@ def _peek(page, f: Field) -> list[str]:
     return options if len(options) < 60 else []
 
 
-def fill(page, fields: list[Field], answers: list[dict], resume: Path | None) -> None:
-    """Put the planned answers in. `resume=None` leaves files alone (used for the preview)."""
+def fill(page, fields: list[Field], answers: list[dict], resume: Path | None) -> list[str]:
+    """Put the planned answers in, and return a note for each one the page did not take.
+
+    `resume=None` leaves files alone (used for the preview)."""
+    trouble: dict[str, str] = {}
     plan = {a["key"]: a for a in answers}
     # Files first: some forms read the résumé and overwrite other boxes with what they found.
     for f in sorted(fields, key=lambda f: f.kind != "file"):
@@ -66,15 +73,16 @@ def fill(page, fields: list[Field], answers: list[dict], resume: Path | None) ->
             continue
         try:
             _put(page, f, value)
-        except FormError:
-            raise
+        except FormError as err:
+            trouble[f.key] = str(err)
         except Exception as err:
-            raise FormError(f"could not fill {f.label!r}: {str(err).splitlines()[0]}") from err
+            trouble[f.key] = f"could not fill {f.label!r}: {str(err).splitlines()[0]}"
     page.wait_for_timeout(300)
     for f in fields:
         value = (plan.get(f.key) or {}).get("value")
-        if f.kind != "file" and value not in (None, "", []) and not _holds(page, f, value):
-            raise FormError(f"{f.label!r} did not keep the answer {value!r}")
+        if f.kind != "file" and value not in (None, "", []) and f.key not in trouble and not _holds(page, f, value):
+            trouble[f.key] = f"{f.label!r} did not keep the answer {value!r}"
+    return list(trouble.values())
 
 
 def _put(page, f: Field, value) -> None:
@@ -107,12 +115,14 @@ def _pick(page, f: Field, box, value: str) -> None:
         raise FormError(f"no choices appeared for {f.label!r}") from None
     for _ in range(12):  # search boxes keep refining for a moment
         texts = options.all_inner_texts()
-        exact = [i for i, t in enumerate(texts) if norm(t) == norm(value)]
+        exact = [i for i, t in enumerate(texts) if loose(t) == loose(value)]
         # "Berkeley, California" may be offered as "Berkeley, California, United States".
-        starts = [i for i, t in enumerate(texts) if norm(t.replace(",", " ")).startswith(norm(value.replace(",", " ")))]
-        hit = exact or ([] if f.options else starts)
+        starts = [i for i, t in enumerate(texts) if loose(t).startswith(loose(value))]
+        # "United States" should find "United States +1", not "United States Minor Outlying Islands".
+        hit = exact or ([] if f.options else sorted(starts, key=lambda i: len(texts[i])))
         if hit:
             options.nth(hit[0]).click()
+            box.evaluate("(el, t) => el.setAttribute('data-applybot-picked', t)", texts[hit[0]])
             return
         page.wait_for_timeout(250)
     page.keyboard.press("Escape")
@@ -145,7 +155,11 @@ def _holds(page, f: Field, value) -> bool:
     shown = box.evaluate("""el => { const c = el.closest('.select__control,[class*=control]');
         const v = c && c.querySelector('.select__single-value,[class*=single-value],[class*=singleValue]');
         return (v ? v.textContent : el.value) || '' }""")
-    return norm(shown.replace(",", " ")).startswith(norm(value.replace(",", " ")))
+    if loose(shown).startswith(loose(value)):
+        return True
+    # Greenhouse's country box shows only "+1" after you pick "United States +1".
+    picked = box.get_attribute("data-applybot-picked") or ""
+    return bool(shown.strip()) and loose(picked).startswith(loose(value)) and shown.strip() in picked
 
 
 def challenged(page) -> bool:

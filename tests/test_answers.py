@@ -23,6 +23,8 @@ def ask(label, kind="text", options=(), location="New York, NY", company="Acme",
     ("Are you at least 18 years old?", "Yes"),
     ("Are you willing to relocate?", "Yes"),
     ("Have you previously been employed by Acme?", "No"),
+    ("Have you ever worked here?", "No"),
+    ("Will you now or in the future require sponsorship for employment visa status (e.g., H-1B)?", "No"),
 ])
 def test_known_yes_no(label, want):
     assert ask(label, "select", YN) == want
@@ -39,6 +41,10 @@ def test_known_yes_no(label, want):
     "Do you have any relatives employed by Acme?",
     "Are you a citizen of Cuba, Iran, North Korea or Syria?",
     "Did a friend refer you?",
+    "What is your current visa status?",
+    "Are you currently employed by a client, partner, or competitor of Acme?",
+    "Have you ever worked for Acme or any of its affiliates?",
+    "Have you previously worked at a government agency?",
 ])
 def test_never_guesses(label):
     assert ask(label, "select", YN) is None
@@ -100,3 +106,19 @@ def test_is_us():
     assert is_us("London, UK") is False and is_us("Toronto, ON, Canada") is False
     assert is_us("Remote") is None and is_us("") is None
     assert is_us("London") is False and is_us("Dublin, OH") is True and is_us("Vancouver, WA") is True
+
+
+def test_never_ticks_a_consent_box():
+    assert ask("Documentation, including proof of U.S. citizenship and a signed NDA, will be required", "checkbox") is None
+    assert ask("I am authorized to work in the United States", "checkbox") is None
+
+
+def test_school_dates_stay_out_of_work_history():
+    from applybot.answers import drop_job_dates
+    r = Resolver(PROFILE, [], {}, "Acme", "")
+    alone = [r.answer(Field("End date year", "text"))]
+    drop_job_dates(alone)
+    assert alone[0].value == "2028"
+    mixed = [r.answer(Field(x, "text")) for x in ("Company name", "End date year")]
+    drop_job_dates(mixed)
+    assert mixed[1].value is None

@@ -141,6 +141,14 @@ def queue(store, item: dict) -> int | None:
                      posted_at=item["posted_at"])
 
 
+def record_past(store, urls: list[str]) -> None:
+    """Note jobs you applied to earlier, so nothing applies to them again."""
+    for url in urls:
+        link = links.parse(url)
+        if job_id := store.add(link, company=link.board or link.ats, title="Applied before", url=url, source="past"):
+            store.move(job_id, "submitted")
+
+
 def add_link(store, url: str) -> tuple[int | None, str]:
     """Queue a link you pasted. Returns (job id, message)."""
     link = links.parse(url)

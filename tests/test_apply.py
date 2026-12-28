@@ -1,4 +1,6 @@
 """End to end in a real browser, against local copies of the forms."""
+from pathlib import Path
+
 import pytest
 
 from applybot.store import file_hash, plan_hash
@@ -89,7 +91,7 @@ def test_answer_that_reveals_a_new_question_comes_back_to_you(worker, store, cli
 
 
 def test_changed_form_is_not_submitted(worker, store, client, add, site):
-    html = (__import__("pathlib").Path(__file__).parent / "fixtures/greenhouse.html").read_text()
+    html = (Path(__file__).parent / "fixtures/greenhouse.html").read_text()
     site.pages["live.html"] = html
     job_id = add("live.html", "greenhouse")
     worker.step()
@@ -171,3 +173,22 @@ def test_remembered_answer_completes_other_waiting_jobs(worker, store, client, a
     job = store.get(first)
     client(f"/job/{first}/save", do="save", **{f"r{index_of(job, REL)}": "company"}, **form_data(job, **{REL: "No"}))
     assert store.get(second)["status"] == "ready"
+
+
+def test_a_control_that_will_not_fill_goes_to_you(worker, store, client, add, site):
+    html = (Path(__file__).parent / "fixtures/greenhouse.html").read_text()
+    site.pages["stuck.html"] = html.replace("value.textContent = t;", "")  # the dropdown ignores the choice
+    job_id = add("stuck.html", "greenhouse")
+    assert worker.step() == "questions"
+    assert "did not keep" in store.get(job_id)["note"]
+    client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "No"}))
+    assert worker.step() == "yours" and site.received == []
+
+
+def test_unreadable_question_is_never_an_optional_blank(worker, store, add, site):
+    html = (Path(__file__).parent / "fixtures/ashby.html").read_text()
+    site.pages["bare.html"] = html.replace("Are you legally authorized to work in the United States?", "")
+    job_id = add("bare.html", "ashby")
+    assert worker.step() == "questions"
+    bare = [a for a in store.get(job_id)["answers"] if "no label" in a["label"]]
+    assert bare and bare[0]["required"] and bare[0]["value"] is None
