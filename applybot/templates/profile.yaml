@@ -1,0 +1,60 @@
+# Your facts. The bot answers from this file and never makes anything up.
+# Anything left empty is a question the bot will ask you instead.
+identity:
+  first_name:
+  last_name:
+  preferred_name:
+  email:
+  phone:
+  linkedin:
+  github:
+  website:
+  street:
+  city:
+  state:            # full name, e.g. California
+  state_code:       # e.g. CA
+  zip:
+  country: United States
+
+work:
+  us_authorized:    # true / false
+  us_citizen:       # true / false
+  needs_sponsorship:  # true / false, now or in the future
+  over_18:          # true / false
+
+education:
+  school:
+  # Lists are alternative spellings. The bot picks the one a dropdown offers.
+  degree: []        # e.g. ["Bachelor's Degree", "Bachelor's", "Bachelor of Arts"]
+  major: []         # e.g. ["Computer Science"]
+  gpa:
+  graduation: []    # e.g. ["May 2028", "05/2028", "Spring 2028"]
+  graduation_month:
+  graduation_year:
+  start_month:
+  start_year:
+
+availability:
+  start_date:       # first day you could start, e.g. 2027-05-24
+  end_date:
+  relocate:         # true / false
+  in_person:        # true / false
+
+# Used to answer "have you worked here before?". Leave empty to be asked each time.
+past_employers: []
+
+how_heard: []       # e.g. ["Company website", "Careers page", "Other"]
+
+# Voluntary self-identification. Leave empty to skip optional ones and be asked for required ones.
+# To decline everywhere, use:
+#   ["Decline to self-identify", "I don't wish to answer", "I do not want to answer", "Prefer not to say"]
+self_id:
+  gender: []
+  race: []
+  hispanic: []
+  veteran: []
+  disability: []
+
+# The first résumé whose `match` fits the job title is used. Paths can be relative to this folder.
+resumes:
+  - path: resume.pdf

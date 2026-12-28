@@ -1,0 +1,10 @@
+# Your own answers to extra questions. The first entry whose `match` fits is used.
+# `match` is a case-insensitive regular expression tested against the question.
+# `company` (optional) limits an entry to one company. {company} is filled in for you.
+#
+# - match: "relatives? (who are )?employed"
+#   answer: "No"
+# - match: "^why .*(company|us|here)"
+#   company: "Stripe"
+#   answer: "..."
+[]

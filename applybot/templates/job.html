@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ job.company }}, {{ job.title }}{% endblock %}
+{% block body %}
+<p><a href="{{ url_for('index') }}">All applications</a></p>
+<h1>{{ job.company }}, {{ job.title }}</h1>
+<div class="dim">{{ job.location or "Location not listed" }} · <a href="{{ job.url }}" target="_blank" rel="noreferrer noopener">Open the posting</a></div>
+{% if job.note %}<div class="note warn">{{ job.note }}</div>{% endif %}
+{% if previous %}<div class="note">You already applied to {{ job.company }}:
+  {% for p in previous %}{{ p.title }}{{ "; " if not loop.last }}{% endfor %}. Some companies limit how many roles you can apply to.</div>{% endif %}
+
+{% set editable = job.status in ("ready", "questions") %}
+{% if job.answers %}
+<form method="post" action="{{ url_for('save', job_id=job.id) }}">
+  <input type="hidden" name="token" value="{{ token }}">
+  {% for a in ordered %}
+  {% set i = job.answers.index(a) %}
+  <div class="q">
+    <label class="t" {% if a.kind not in ("checkboxes", "file") %}for="a{{ i }}"{% endif %}>{{ a.label }}
+      {% if a.key in missing %}<span class="warn">needs your answer</span>{% elif not a.required %}<span class="dim">optional</span>{% endif %}</label>
+    {% if a.kind == "file" %}<div>{{ resume if a.value else "Nothing will be attached" }}</div>
+    {% elif not editable %}<div>{{ (a.value|join(", ") if a.kind == "checkboxes" and a.value else a.value) or "Left blank" }}</div>
+    {% else %}
+      {% if a.kind == "checkboxes" %}
+        {% for o in a.options %}<div><label><input type="checkbox" name="a{{ i }}" value="{{ o }}" {{ "checked" if a.value and o in a.value }}> {{ o }}</label></div>{% endfor %}
+      {% elif a.kind == "checkbox" %}
+        <label><input type="checkbox" id="a{{ i }}" name="a{{ i }}" value="yes" {{ "checked" if a.value }}> Tick this box</label>
+      {% elif a.options %}
+        <select id="a{{ i }}" name="a{{ i }}"><option value="">Leave blank</option>
+          {% for o in a.options %}<option {{ "selected" if o == a.value }}>{{ o }}</option>{% endfor %}</select>
+      {% elif a.kind == "textarea" %}<textarea id="a{{ i }}" name="a{{ i }}" rows="5">{{ a.value or "" }}</textarea>
+      {% else %}<input type="text" id="a{{ i }}" name="a{{ i }}" value="{{ a.value or "" }}">{% endif %}
+      <div class="foot dim"><span>{{ {"profile": "From your profile", "answers.yaml": "From your answers file", "saved": "You saved this earlier", "you": "You typed this"}.get(a.source, "Not answered") }}</span>
+        <select name="r{{ i }}" aria-label="Remember this answer"><option value="">Just this time</option>
+          <option value="company">Remember for {{ job.company }}</option><option value="all">Remember for every company</option></select></div>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if editable %}
+  <div class="bar">
+    <button class="go" name="do" value="approve">{{ "Approve and open filled form" if job.ats in assisted else "Approve and submit" }}</button>
+    <button name="do" value="save">Save without submitting</button>
+  </div>
+  {% endif %}
+</form>
+{% endif %}
+
+{% if job.status not in ("submitted", "submitting", "skipped") %}
+<form method="post" action="{{ url_for('move', job_id=job.id) }}" class="bar" style="position:static">
+  <input type="hidden" name="token" value="{{ token }}">
+  {% if job.status in ("yours", "check") %}<button class="go" name="do" value="done">Mark submitted</button>
+    <button name="do" value="retry_unsent">It did not go through, start over</button>{% endif %}
+  {% if job.status in ("failed", "ready", "questions") %}<button name="do" value="retry">Read the form again</button>{% endif %}
+  <button name="do" value="skip">Skip this job</button>
+</form>
+{% endif %}
+{% for name in shots %}
+<h2>{{ "After submitting" if name == "after" else "Preview of the filled form" }}</h2>
+{% if name == "preview" %}<p class="dim">Taken before any edits you made above. Your résumé is attached only after you approve.</p>{% endif %}
+<img src="{{ url_for('shot', job_id=job.id, name=name) }}?{{ job.updated_at }}" alt="Screenshot of the application form">
+{% endfor %}
+{% endblock %}
