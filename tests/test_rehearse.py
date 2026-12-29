@@ -145,3 +145,58 @@ def test_the_attacks_work_without_the_guard(server):
             page.wait_for_timeout(700)
             assert any(path.startswith(f"/leak-{name}") for _, path in server.seen), name
         browser.close()
+
+
+POSTING = {"data": {"jobPosting": {"surveyForms": [], "applicationForm": {"id": "form-1", "sections": [{"fieldEntries": [
+    {"field": {"path": "name"}, "fieldValue": None}, {"field": {"path": "cv"}, "fieldValue": None}]}]}}}}
+ASK = """async ([name, kind, variables]) => (await fetch('/api/non-user-graphql?op=' + name, {method: 'POST',
+  body: JSON.stringify({operationName: name, variables, query: `${kind} ${name} { x }`})})).json()"""
+
+
+@pytest.fixture
+def ashby():
+    """A page on the real address, with everything below the guard faked. Nothing touches the network."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get("APPLYBOT_TEST_BROWSER") or None)
+        context, below, guard = browser.new_context(service_workers="block"), [], Guard()
+
+        def internet(route):
+            below.append(route.request.method + " " + route.request.url)
+            route.fulfill(json=POSTING) if "ApiJobPosting" in route.request.url else route.fulfill(content_type="text/html", body="form")
+        context.route("**/*", internet)
+        guard.attach(context)
+        page = context.new_page()
+        page.goto("https://jobs.ashbyhq.com/acme/1/application")
+        page.guard, page.below = guard, below
+        yield page
+        browser.close()
+
+
+def test_ashby_gets_the_replies_it_would_get_for_real(ashby):
+    def ask(name, kind="mutation", **variables):
+        return ashby.evaluate(ASK, [name, kind, variables])["data"]
+    ask("ApiJobPosting", "query")
+    form = dict(formRenderIdentifier="form-1")
+    ask("ApiSetFormValue", path="name", value="Sam Lee", **form)
+    assert ask("ApiCreateFileUploadHandle", filename="cv.pdf")["fileUploadHandle"]["handle"]
+    saved = ask("ApiSetFormValueToFile", path="cv", fileHandle="x", **form)["setFormValueToFile"]
+    entries = saved["sections"][0]["fieldEntries"]
+    assert entries[0]["fieldValue"]["value"] == "Sam Lee" and entries[1]["fieldValue"]["filename"] == "cv.pdf"
+    result = ask("ApiSubmitMultipleFormsAction", surveyIdentifiers=[{}, {}])["submitMultipleFormsAction"]
+    assert {r["__typename"] for r in [result["applicationFormResult"], *result["surveyFormResults"]]} == {"FormSubmitSuccess"}
+    assert [u.split("?")[1] for u in ashby.below if u.startswith("POST")] == ["op=ApiJobPosting"]  # the only one let through
+    assert len(ashby.guard.application()) == 3
+
+
+def test_a_caught_upload_reports_that_it_finished(ashby):
+    """Greenhouse keeps showing a progress bar until its upload says 100%."""
+    assert ashby.evaluate("""() => new Promise(done => { const x = new XMLHttpRequest(); let seen = 0;
+        x.upload.onprogress = e => { seen = e.loaded / e.total; }; x.onloadend = () => done([x.status, seen]);
+        x.open('POST', 'https://bucket.s3.amazonaws.com/'); const f = new FormData(); f.append('file', new Blob(['x'])); x.send(f); })""") == [201, 1]
+    assert not any("amazonaws" in u for u in ashby.below)
+
+
+def test_leaving_the_page_shows_a_stand_in(ashby):
+    ashby.evaluate("() => { location.href = '/acme/confirmation?for=acme' }")
+    ashby.wait_for_url("**/confirmation*")
+    assert "Rehearsal" in ashby.locator("body").inner_text() and len(ashby.below) == 1
