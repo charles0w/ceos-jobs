@@ -123,7 +123,7 @@ def test_changed_resume_or_answers_void_the_approval(cfg, worker, store, client,
 def test_no_confirmation_is_never_retried(worker, store, client, add, site, monkeypatch):
     from applybot import form
     real = form.press_submit
-    monkeypatch.setattr(form, "press_submit", lambda page: real(page, wait_ms=1500))
+    monkeypatch.setattr(form, "press_submit", lambda *a: real(*a, wait_ms=1500))
     job_id = add("greenhouse.html?mode=silent", "greenhouse")
     worker.step()
     client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "No"}))

@@ -16,6 +16,7 @@ DONE_TEXT = re.compile(r"thank(s| you) for (applying|your (application|interest)
                        r"(successfully )?(submitted|received)|successfully submitted|we('ve| have) received your application", re.I)
 DONE_URL = re.compile(r"/confirmation|/thanks\b", re.I)
 DONE_BOX = ".ashby-application-form-success-container:visible"  # employers can reword the message inside
+CLOSED = re.compile(r"job you are looking for is no longer open|^\s*job not found", re.I | re.M)
 BLANK = (None, "", [])
 CODE_TEXT = re.compile(r"(security|verification) code|complete the re?captcha", re.I)
 REFUSED = (".ashby-application-form-failure-container:visible, "
@@ -60,8 +61,9 @@ class Saves:
 
     def settle(self, timeout: float = 30) -> None:
         """Wait until everything typed so far is stored. Raises when the site did not take something."""
-        if not self.started:
+        if not self.started and "ashbyhq.com" not in self.page.url:
             return
+        self.last = time.monotonic()  # the last box may not have started saving yet
         end = time.monotonic() + timeout
         # Pages wait half a second after the last key before they save.
         while self.started > len(self.finished) + self.lost or time.monotonic() - self.last < 0.9:
@@ -185,7 +187,7 @@ def _attach(page, f: Field, resume: Path) -> None:
         shown.wait_for(timeout=30000)
     except Exception:
         raise FormError(f"the site did not take {resume.name}") from None
-    page.wait_for_timeout(1500)
+    page.wait_for_timeout(1500 if "lever.co" in page.url else 300)  # Lever fills boxes from the file
 
 
 def _complaint(page, f: Field) -> str:
@@ -333,20 +335,26 @@ def flagged(page) -> list[str]:
     return out
 
 
-def press_submit(page, wait_ms: int = 25000) -> tuple[str, str]:
-    """Press submit once. Returns what happened, and the site's own words where it gave any.
-
-    submitted, blocked (CAPTCHA or code), rejected (answers flagged), refused, or unclear.
-    A FormError means the button was not pressed."""
+def submit_button(page):
+    """The button to press, checked but not pressed. A FormError means it cannot be."""
     button = page.get_by_role("button", name=SUBMIT)
     if button.count() != 1:
         raise FormError(f"expected one submit button, found {button.count()}")
     if complaints := flagged(page):
         raise FormError(f"the site already flags an answer: {'; '.join(filter(None, complaints)) or 'see the window'}")
     try:
-        button.click(trial=True, timeout=10000)  # everything a click needs, without the click
+        button.click(trial=True, timeout=5000)  # everything a click needs, without the click
     except Exception:
+        if page.is_closed():
+            raise
         raise FormError("the submit button cannot be pressed") from None
+    return button
+
+
+def press_submit(page, button, wait_ms: int = 25000) -> tuple[str, str]:
+    """Press submit once. Returns what happened, and the site's own words where it gave any.
+
+    submitted, blocked (CAPTCHA or code), rejected (answers flagged), refused, or unclear."""
     # Postings often say "thank you for your interest" up front, so only new wording counts.
     before, address = page.locator("body").inner_text(), page.url
     button.click()

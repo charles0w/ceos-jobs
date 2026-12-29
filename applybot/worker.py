@@ -151,11 +151,16 @@ class Worker:
     @staticmethod
     def _open(page, job: dict):
         page.goto(job["apply_url"], wait_until="domcontentloaded", timeout=45000)
-        try:
-            # A closed posting can lead to the company's job list, which has boxes to type in but nothing to submit.
-            page.get_by_role("button", name=form.SUBMIT).first.wait_for(timeout=20000)
-        except Exception:
-            raise form.FormError("no application form on the page (the posting may be closed)") from None
+        # A closed posting can lead to the company's job list, which has boxes to type in but nothing to submit.
+        button = page.get_by_role("button", name=form.SUBMIT)
+        for _ in range(100):
+            if button.count() and button.first.is_visible():
+                break
+            if form.CLOSED.search(page.locator("body").inner_text()):
+                raise form.FormError("this posting is closed")
+            page.wait_for_timeout(200)
+        else:
+            raise form.FormError("no application form on the page (the posting may be closed)")
         page.wait_for_timeout(1200)
 
     # -- step 1: read and preview --------------------------------------------
@@ -238,16 +243,17 @@ class Worker:
                 keep = True
                 return self._hand_over(job, page, "A CAPTCHA appeared. Finish in the browser window.")
 
+            try:
+                button = form.submit_button(page)
+            except form.FormError as err:
+                keep = True
+                return self._hand_over(job, page, f"Not submitted: {err}. Finish in the browser window, "
+                                                  "then mark it submitted here.")
             # The gate. Only an approved job can pass, and only once.
             if not self.store.move(job["id"], "submitting", only_from=("approved",)):
                 return "skipped"
             pressed = True
-            try:
-                result, words = form.press_submit(page)
-            except form.FormError as err:  # raised before the click
-                keep = True
-                return self._hand_over(job, page, f"Not submitted: {err}. Finish in the browser window, "
-                                                  "then mark it submitted here.")
+            result, words = form.press_submit(page, button)
             self._shot(page, job)
             if result == "submitted":
                 self.store.move(job["id"], "submitted", submitted_at=time.time(), note="")
