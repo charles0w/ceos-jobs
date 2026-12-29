@@ -9,10 +9,11 @@ import pytest
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from applybot import finder
+from applybot import finder, form
 from applybot.links import Link
 from applybot.store import file_hash, plan_hash
-from applybot.web import create, limit
+from applybot.web import SAID_SO, create, limit
+from applybot.worker import Worker
 
 EVIL = "\"'><script>alert(1)</script><img src=x onerror=alert(1)>{{7*7}}"
 STATUSES = ["new", "questions", "ready", "approved", "submitting", "submitted", "yours", "check", "failed", "skipped"]
@@ -237,6 +238,51 @@ def test_old_tab_with_a_choice_that_no_longer_exists(web, put, store):
     assert (shown["a0"], shown["a1"]) == ("C", ["B"]) and store.get(job_id)["status"] == "ready"
 
 
+def test_old_tab_keeps_what_you_cleared_and_what_changed_elsewhere(web, put, store):
+    job_id = put("ready", [q("Nickname", value="old", required=False), q("City", value="Berkeley")])
+    tab = {**web.form(job_id).data, "a0": ""}
+    store.move(job_id, "ready", answers=[q("Nickname", value="old", required=False), q("City", value="Oakland")])
+    shown = Form(web.post(job_id, tab, "approve").get_data(as_text=True), "save").data
+    assert (shown["a0"], shown["a1"]) == ("", "Oakland")  # you cleared one, and never touched the other
+
+
+def test_typing_for_a_question_that_is_gone_is_shown_to_copy(web, put, store):
+    job_id = put("ready", [q("Why us", "textarea"), q("Pick", "select", "A", ["A", "B"]), q("City")])
+    tab = {**web.form(job_id).data, "a0": "My long essay", "a1": "B", "a2": "Berkeley"}
+    store.move(job_id, "ready", answers=[q("Pick", "select", "C", ["C"]), q("City", "checkbox", required=False)])
+    page = web.post(job_id, tab, "approve").get_data(as_text=True)
+    copy = page.split('id="lost"')[1].split("</section>")[0]
+    assert "My long essay" in copy and ">B<" in copy and "Berkeley" in copy
+    assert "a1" not in Form(page, "save").data  # words in a text box never tick a consent box
+
+
+@pytest.mark.parametrize("status", [s for s in STATUSES if s not in ("ready", "questions")])
+@pytest.mark.parametrize("do", ["save", "approve"])
+def test_typing_survives_when_the_job_moved_on(web, put, store, status, do):
+    job_id = put()
+    tab = {**web.form(job_id).data, "a1": "My long essay"}
+    store.move(job_id, status)
+    before = store.get(job_id)
+    page = web.post(job_id, tab, do).get_data(as_text=True)
+    assert "My long essay" in page and "Nothing was changed" in page and store.get(job_id) == before
+    page = web.post(job_id, {**tab, "a0": "", "a1": ""}, do).get_data(as_text=True)
+    assert 'id="lost"' not in page  # nothing typed, nothing to copy
+
+
+def test_a_refused_save_keeps_what_you_chose_to_remember(web, put, store):
+    job_id = put("questions")
+    res = web.post(job_id, {**web.form(job_id).data, "a1": "My essay", "r1": "all", "a2": "Maybe"}, "save")
+    assert res.status_code == 400
+    assert Form(res.get_data(as_text=True), "save").data["r1"] == "all"
+
+
+@pytest.mark.parametrize("path", ["save", "move"])
+def test_opening_the_address_of_a_refused_save_shows_the_job(web, put, path):
+    job_id = put()
+    assert web.get(f"/job/{job_id}/{path}").headers["Location"] == f"/job/{job_id}"
+    assert web.get("/add").headers["Location"] == "/"
+
+
 def test_a_value_outside_the_choices_is_refused_without_losing_the_rest(web, put, store):
     job_id = put("questions")
     data = {**web.form(job_id).data, "a1": "My essay", "a2": "Maybe"}
@@ -309,6 +355,22 @@ def test_double_click_on_approve(web, put, store):
     assert "Approved: Acme" in page and "Nothing was changed" not in page
 
 
+def test_questions_that_look_the_same_to_applybot_cannot_be_approved(web, put, store):
+    """Answers are matched to boxes by key. With one key for two boxes, both would get the second answer."""
+    same = [q("If other, please specify"), q("If other, please specify:"), q("City", value="Berkeley")]
+    same[1]["key"] = same[0]["key"]
+    job_id = put("questions", same)
+    page = web.text(f"/job/{job_id}")
+    assert "apart" in page and Form(page, "save").buttons == ["save"]
+    data = {**web.form(job_id).data, "a0": "FIRST", "a1": "SECOND"}
+    res = web.post(job_id, data, "approve")
+    assert res.status_code == 400 and store.get(job_id)["status"] == "questions" and not store.get(job_id)["approved_hash"]
+    shown = Form(res.get_data(as_text=True), "save").data
+    assert (shown["a0"], shown["a1"]) == ("FIRST", "SECOND")  # and the typing is not mixed up either
+    web.post(job_id, data, "save")
+    assert [a["value"] for a in store.get(job_id)["answers"]] == ["FIRST", "SECOND", "Berkeley"]
+
+
 @pytest.mark.parametrize("status", [s for s in STATUSES if s not in ("ready", "questions")])
 def test_answers_cannot_be_edited_or_approved_in_other_states(web, put, store, status):
     job_id = put()
@@ -322,27 +384,28 @@ def test_answers_cannot_be_edited_or_approved_in_other_states(web, put, store, s
 
 ALLOWED = {
     ("new", "skip"): "skipped", ("questions", "skip"): "skipped", ("ready", "skip"): "skipped",
-    ("approved", "skip"): "skipped", ("yours", "skip"): "skipped", ("failed", "skip"): "skipped", ("check", "skip"): "skipped",
+    ("approved", "skip"): "skipped", ("approved", "edit"): "questions", ("yours", "skip"): "skipped", ("failed", "skip"): "skipped", ("check", "skip"): "skipped",
     ("failed", "retry"): "new", ("questions", "retry"): "new", ("ready", "retry"): "new",
     ("yours", "done"): "submitted", ("check", "done"): "submitted", ("questions", "done"): "submitted",
     ("ready", "done"): "submitted", ("failed", "done"): "submitted",
-    ("check", "retry_unsent"): "new", ("yours", "retry_unsent"): "new", ("skipped", "restore"): "new",
+    ("check", "retry_unsent"): "new", ("yours", "retry_unsent"): "new", ("skipped", "restore"): "questions",
 }
 
 
 @pytest.mark.parametrize("status", STATUSES)
 def test_every_button_in_every_state(web, put, store, status):
     token = Form(web.text(), "/add").data["token"]
-    for do in ("skip", "retry", "done", "retry_unsent", "restore", "approve", ""):
+    for do in ("skip", "retry", "done", "undo", "retry_unsent", "restore", "edit", "approve", ""):
         job_id = put(status, approved_hash="h")
         offered = do in web.form(job_id, "move").buttons
         web.post(job_id, {"token": token}, do, "move")
         job = store.get(job_id)
         assert job["status"] == ALLOWED.get((status, do), status), do
         assert offered == ((status, do) in ALLOWED), f"button {do} shown in {status}: {offered}"
-        if job["status"] == "new" and status != "new":
+        if status != job["status"] in ("new", "ready", "questions"):
             assert job["approved_hash"] is None
-        assert bool(job["submitted_at"]) == (job["status"] == "submitted" != status)
+        # Only what may have gone out through applybot counts toward the daily limit.
+        assert bool(job["submitted_at"]) == (do == "done" and status in ("yours", "check"))
 
 
 def test_old_tab_cannot_restart_a_job_that_was_submitted_since(web, put, store):
@@ -358,6 +421,83 @@ def test_skipping_and_restoring_still_warns_that_submit_may_have_been_pressed(we
     web.post(job_id, web.form(job_id, "move").data, "skip", "move")
     web.post(job_id, web.form(job_id, "move").data, "restore", "move")
     assert "may already have been sent" in store.get(job_id)["note"]
+
+
+def test_the_warning_that_it_may_have_been_sent_stays(web, put, store):
+    job_id = put("check", note="Pressed submit but saw no confirmation.")
+    for do in ("skip", "restore", "skip", "restore", "retry", "skip", "restore", "done", "undo"):
+        web.post(job_id, web.form(job_id, "move").data, do, "move")
+        assert "may already have been sent" in store.get(job_id)["note"], do
+    assert store.get(job_id)["status"] == "questions"
+    web.post(job_id, {**web.form(job_id).data, "a1": "Essay"}, "approve")
+    web.post(job_id, web.form(job_id, "move").data, "edit", "move")
+    assert store.get(job_id)["status"] == "ready" and "may already have been sent" in store.get(job_id)["note"]
+
+
+@pytest.mark.parametrize("path", [("skip", "restore"), ("edit",)])
+def test_an_approved_job_can_be_corrected_without_typing_it_all_again(web, put, store, path):
+    job_id = put()
+    web.post(job_id, {**web.form(job_id).data, "a1": "My essay"}, "approve")
+    for do in path:
+        web.post(job_id, web.form(job_id, "move").data, do, "move")
+    job = store.get(job_id)
+    assert (job["status"], job["answers"][1]["value"], job["approved_hash"]) == ("ready", "My essay", None)
+
+
+def test_a_correction_while_the_form_is_being_filled_in_never_sends_the_old_answers(cfg, web, add, store, site, monkeypatch):
+    job_id = add("greenhouse.html", "greenhouse")
+
+    def approve(name):
+        answers = store.get(job_id)["answers"]
+        data = web.form(job_id).data
+        for i, a in enumerate(answers):
+            data[f"a{i}"] = {"First Name": name, "Do you have any relatives employed by Acme?": "No"}.get(a["label"], data.get(f"a{i}"))
+        data = {k: v for k, v in data.items() if v is not None}
+        assert web.post(job_id, data, "approve").status_code == 302 and store.get(job_id)["status"] == "approved"
+
+    real, turns = form.challenged, []
+
+    def meanwhile(page):  # the form is filled in and the button is next
+        if not turns:
+            turns.append(1)
+            web.post(job_id, web.form(job_id, "move").data, "edit", "move")
+            approve("Samuel")
+        return real(page)
+    monkeypatch.setattr(form, "challenged", meanwhile)
+    with Worker(cfg, store, headless=True) as worker:
+        worker.step()
+        approve("Sam")
+        worker.step()
+        assert turns and site.received == [] and store.get(job_id)["status"] == "approved"
+        assert worker.step() == "submitted" and [sent["first_name"] for sent in site.received] == ["Samuel"]
+
+
+@pytest.mark.parametrize("status", STATUSES)
+def test_no_two_buttons_look_the_same(web, put, status):
+    labels = re.findall(r"<button[^>]*>\s*([^<]*?)\s*</button>", web.text(f"/job/{put(status, note=SAID_SO)}"))
+    assert len(labels) == len(set(labels)) and all(labels)
+
+
+def test_a_job_that_was_never_read_is_restored_to_be_read(web, put, store):
+    job_id = put("skipped", [])
+    web.post(job_id, web.form(job_id, "move").data, "restore", "move")
+    assert store.get(job_id)["status"] == "new"
+
+
+def test_a_misclick_on_applied_can_be_undone(web, put, store):
+    job_id = put()
+    web.post(job_id, {**web.form(job_id).data, "a1": "My essay"}, "save")
+    web.post(job_id, web.form(job_id, "move").data, "done", "move")
+    assert store.get(job_id)["status"] == "submitted" and store.get(job_id)["submitted_at"] is None
+    web.post(job_id, web.form(job_id, "move").data, "undo", "move")
+    job = store.get(job_id)
+    assert (job["status"], job["answers"][1]["value"], job["note"]) == ("ready", "My essay", "")
+    sent = put("submitted")  # confirmed by the site
+    assert web.form(sent, "move").buttons == []
+
+
+def test_reading_again_says_that_it_clears_your_answers(web, put):
+    assert "may clear your answers" in web.text(f"/job/{put()}")
 
 
 def test_missing_or_changed_resume(cfg, web, put, store):
@@ -388,6 +528,41 @@ def test_busy_database_keeps_your_typing(web, put, store, monkeypatch):
     assert res.status_code == 503 and Form(res.get_data(as_text=True), "save").data["a1"] == "Essay"
 
 
+def test_nothing_saved_means_nothing_remembered(web, put, store, monkeypatch):
+    job_id = put()
+    data = {**web.form(job_id).data, "a1": "Essay", "r1": "all"}
+
+    def busy(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(store, "move", busy)
+    assert web.post(job_id, data, "save").status_code == 503 and store.saved() == {}
+
+
+@pytest.mark.parametrize("broken", ["save_answer", "list"])
+def test_trouble_after_approving_does_not_hide_that_it_was_approved(web, put, store, monkeypatch, broken):
+    job_id = put()
+    data = {**web.form(job_id).data, "a1": "Essay", "r1": "all"}
+
+    def busy(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    with monkeypatch.context() as m:
+        m.setattr(store, broken, busy)
+        assert web.post(job_id, data, "approve").status_code == 302
+    page = web.text()
+    assert "Approved: Acme" in page and "could not be used for other applications" in page
+
+
+def test_a_page_waits_only_so_long_for_another_program(web, put, store, monkeypatch):
+    monkeypatch.setattr("applybot.web.PATIENCE", 0.1)
+    job_id = put()
+    token = web.form(job_id, "move").data
+    other = sqlite3.connect(store.path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    res = web.post(job_id, token, "skip", "move")
+    other.close()
+    assert res.status_code == 503 and "Another program" in res.get_data(as_text=True)
+
+
 def test_a_file_only_you_can_attach_is_explained(web, put):
     job_id = put("questions", [q("Transcript", "file")])
     page = web.text(f"/job/{job_id}")
@@ -415,6 +590,36 @@ def test_consent_and_unreadable_questions_cannot_be_remembered(web, put, store):
     assert [k for k in data if k.startswith("r")] == ["r4"]
     web.post(job_id, {**data, "a0": "yes", **{f"a{i}": "x" for i in (1, 2, 3, 4)}, **{f"r{i}": "all" for i in range(5)}}, "save")
     assert store.saved() == {"*|fine": "x"}
+
+
+@pytest.mark.parametrize("consent", [
+    q("Do you consent to our processing of your data?", "combobox", options=["I consent"]),
+    q("I certify this is true", "select", options=["Yes", "No"]), q("Data notice", "checkboxes", options=["Read it"]),
+    q("Data notice", "radio", options=["I agree", "I do not agree"]), q("Do you authorize us to run a background check?"),
+    q("May we contact you by text message?", "buttons", options=["Yes", "No"]), q("Electronic signature"),
+    q("Do you accept the terms and conditions?", "select", options=["Yes", "No"]), q("I have read the Privacy Policy"),
+])
+def test_consent_is_never_remembered_however_it_is_drawn(web, put, store, consent):
+    job_id = put("questions", [consent])
+    data = web.form(job_id).data
+    assert "r0" not in data
+    web.post(job_id, {**data, "a0": (consent["options"] or ["Yes"])[0], "r0": "all"}, "save")
+    assert store.get(job_id)["answers"][0]["value"] and store.saved() == {}
+
+
+@pytest.mark.parametrize("label", ["Are you legally authorized to work in the United States?", "Are you bound by a non-compete agreement?",
+                                   "Why us?", "Do you have experience with contract terms?"])
+def test_other_questions_can_be_remembered(web, put, label):
+    assert "r0" in web.form(put("questions", [q(label, "select", options=["Yes", "No"])])).data
+
+
+def test_a_consent_remembered_before_can_be_forgotten(web, put, store):
+    store.save_answer("*|i certify this is true", "Yes")
+    job_id = put(answers=[q("I certify this is true", "select", "Yes", ["Yes", "No"], source="saved")])
+    page = web.text(f"/job/{job_id}")
+    assert "Forget" in page and "every company" not in page
+    web.post(job_id, {**web.form(job_id).data, "r0": "forget"}, "save")
+    assert store.saved() == {}
 
 
 def test_forget_a_remembered_answer(web, put, store):
@@ -476,6 +681,27 @@ def test_every_job_is_on_the_list_and_says_where_it_stands(web, put):
     assert all(f"Co-{s}<" in page for s in STATUSES)
 
 
+def test_the_list_says_when_it_is_cut_short(web, store):
+    with store.db() as db:
+        db.executemany("INSERT INTO jobs (key, ats, company, title, url, apply_url, source, found_at, updated_at, status)"
+                       " VALUES (?, 'x', ?, 't', 'u', 'u', 'you', 1, ?, 'questions')",
+                       [(f"k{i}", f"Co-{i}.", i) for i in range(250)])
+    page = web.text()
+    assert "Co-249." in page and "Co-0." not in page and "newest 200" in page
+    link = re.search(r'href="([^"]*all[^"]*)"', page)[1]
+    page = web.text(link)
+    assert page.count('href="/job/') == 250 and "newest 200" not in page
+    assert "all=1" in page.split("<script")[1]  # the self-refresh keeps showing all
+
+
+def test_a_remembered_answer_reaches_every_waiting_job(web, put, store):
+    for _ in range(205):
+        put("questions", [q("Fine")])
+    job_id = put("questions", [q("Fine")])
+    web.post(job_id, {**web.form(job_id).data, "a0": "x", "r0": "all"}, "save")
+    assert store.counts() == {"ready": 206}
+
+
 def test_list_says_when_a_daily_limit_holds_things_up(cfg, web, put):
     cfg.settings["max_submitted_per_day"] = 1
     put("submitted", submitted_at=__import__("time").time())
@@ -490,7 +716,11 @@ def test_list_says_when_a_daily_limit_holds_things_up(cfg, web, put):
     ("150 – 250 words", (250, "words")), ("Max 1 page", None), ("At least 100 words", None),
     ("minimum 50 words, maximum 300 words", (300, "words")), ("Write 3 words that describe you", (3, "words")),
     ("250-word limit", (250, "words")), ("What are your 2027 plans?", None), ("Minimum of 100 words", None),
-    ("500 character limit", (500, "characters")), ("limit 300 chars", (300, "characters")),
+    ("No less than 100 words", None), ("Write no fewer than 100 words", None), ("More than 50 words please", None),
+    ("Minimum length: 100 words", None), ("Over 100 words", None), ("100 words or longer", None), ("Max 2.000 characters", (2000, "characters")),
+    ("No more than 50 words", (50, "words")), ("Less than 100 words", (100, "words")), ("Not over 100 words", (100, "words")),
+    ("No longer than 100 words", (100, "words")), ("Must not exceed 80 words", (80, "words")), ("Between 100 and 200 words", (200, "words")),
+    ("No minimum GPA. Max 90 words", (90, "words")), ("In 1.5 pages or 300 words", (300, "words")), ("500 character limit", (500, "characters")), ("limit 300 chars", (300, "characters")),
 ])
 def test_limit_in_a_question(label, want):
     assert limit(label) == want
@@ -569,6 +799,20 @@ def test_an_open_job_says_when_it_changed_or_applybot_stopped(live, put, store):
     live.get_by_text("Applybot is not running").wait_for(timeout=9000)
     live.get_by_role("button", name="Approve").click()  # would lose the essay to a browser error page
     assert live.get_by_role("textbox", name="Why us").input_value() == "My essay"
+
+
+@pytest.mark.parametrize("status", ["new", "approved", "skipped"])
+def test_the_page_keeps_its_promise_that_nothing_you_type_is_lost(live, put, store, status):
+    job_id = put()
+    live.goto(f"{live.base}/job/{job_id}")
+    live.get_by_role("textbox", name="Why us").fill("My long essay")
+    store.move(job_id, status)
+    live.get_by_text("Nothing you type is lost").wait_for(timeout=9000)
+    live.get_by_role("button", name="Save, do not send").click()
+    live.get_by_text("My long essay").wait_for()
+    store.move(job_id, "ready")  # moving on by itself would take the essay away again
+    live.get_by_text("changed again").wait_for(timeout=9000)
+    assert live.get_by_text("My long essay").is_visible()
 
 
 def test_a_job_page_moves_on_by_itself(live, put, store):

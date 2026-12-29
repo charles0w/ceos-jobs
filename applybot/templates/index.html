@@ -8,7 +8,7 @@
 {{ keep }}</textarea>
   <div class="buttons"><button>Add</button></div>
 </form>
-{% macro rows(jobs, several) %}
+{% macro rows(jobs, count, several) %}
 <ul class="jobs">
   {% for job in jobs %}
   <li><a href="{{ url_for('job', job_id=job.id) }}"><strong>{{ job.company }}</strong>, {{ job.title }}</a>
@@ -16,15 +16,16 @@
     {% if job.note %}<div class="warn">{{ job.note }}</div>{% endif %}</li>
   {% endfor %}
 </ul>
+{% if jobs|length < count %}<p class="dim">Only the newest {{ jobs|length }} are shown. <a href="{{ url_for('index', all=1) }}">Show all</a></p>{% endif %}
 {% endmacro %}
 <div id="live">
 {% for text in waiting %}<div class="note">{{ text }}</div>{% endfor %}
 {% for name, count, jobs in groups %}
 {% if name in ("Submitted", "Skipped") %}
-<details id="{{ name }}"><summary>{{ name }} <span class="dim">{{ count }}</span></summary>{{ rows(jobs) }}</details>
+<details id="{{ name }}"><summary>{{ name }} <span class="dim">{{ count }}</span></summary>{{ rows(jobs, count) }}</details>
 {% else %}
 <h2>{{ name }} <span class="dim">{{ count }}</span></h2>
-{{ rows(jobs, name == "Working on it") }}
+{{ rows(jobs, count, name == "Working on it") }}
 {% endif %}
 {% else %}
 <p class="dim">Nothing yet. Paste a link above, or leave this open: new jobs appear by themselves.</p>
@@ -39,7 +40,7 @@
   setInterval(async () => {
     if (document.hidden) return;
     let html;
-    try { html = await (await fetch("{{ url_for('index', live=1) }}")).text(); } catch { stopped.hidden = false; return; }
+    try { html = await (await fetch({{ url_for('index', live=1, **({'all': 1} if everything else {}))|tojson }})).text(); } catch { stopped.hidden = false; return; }
     stopped.hidden = true;
     const now = new DOMParser().parseFromString(html, "text/html").getElementById("live");
     if (!now || now.innerHTML === last) return;
