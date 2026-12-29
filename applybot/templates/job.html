@@ -10,6 +10,7 @@
     {{- a.label }}
     {% if i in need and editable %}<span class="warn">needs your answer</span>{% elif not a.required %}<span class="dim">optional</span>{% endif %}
   {% if grouped %}</legend>{% elif editable and a.kind != "file" %}</label>{% else %}</div>{% endif %}
+  {% if a.help %}<p class="help" id="h{{ i }}">{{ a.help }}</p>{% endif %}
   {% if a.kind == "file" %}
     <div>{{ resume if a.value else "Nothing will be attached" }}</div>
     {% if i in need %}<p class="warn">Applybot cannot attach this file. Open the posting, apply there, then press "I applied myself" below.</p>{% endif %}

@@ -81,7 +81,8 @@ def _still(job: dict, note: str) -> str:
 def refresh_waiting(cfg: Config, store: Store) -> None:
     """After you save an answer, fill it in on other applications waiting for the same question."""
     for job in store.list("questions"):
-        fields = [form.Field(a["label"], a["kind"], a["required"], a["options"], int(a["key"].rsplit("#", 1)[1]))
+        fields = [form.Field(a["label"], a["kind"], a["required"], a["options"], int(a["key"].rsplit("#", 1)[1]),
+                             help=a.get("help", ""))
                   for a in job["answers"]]
         # Only blanks are filled in. One the site did not recognize needs your words, not the profile's again.
         answers = [new if not old["value"] and (new["source"] == "saved" or not old.get("offers")) else old
@@ -180,6 +181,10 @@ class Worker:
         saves = form.Saves(page)
         try:
             self._open(page, job)
+            if said := form.forbids(page):
+                self.store.move(job["id"], "yours", only_from=("new",),
+                                note=_still(job, f'This employer does not want automated applications: "{said[:300]}" Apply by hand.'))
+                return "yours"
             answers: list[dict] = []
             trouble: list[str] = []
             for _ in range(4):  # answering one question can reveal another
@@ -312,7 +317,7 @@ class Worker:
 
     @staticmethod
     def _differs(f, a: dict) -> bool:
-        return f.kind != a["kind"] or f.options != a["options"] or (f.required and not a["required"])
+        return f.kind != a["kind"] or f.options != a["options"] or f.help != a.get("help", f.help) or (f.required and not a["required"])
 
     def _again(self, job: dict, note: str) -> str:
         self.store.move(job["id"], "new", only_from=("approved",), as_of=job["updated_at"], note=_still(job, note),

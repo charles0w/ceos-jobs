@@ -378,6 +378,36 @@ def test_an_answer_that_makes_a_consent_required(try_form, cfg):
     assert [a["label"] for a in missing(try_form.prepared["answers"])] == ["I consent to this"]
 
 
+def with_help(label, text, control='<input id="x">'):
+    return field(label, control).replace("</label>", f'</label><div class="question-description"><p>{text}</p></div>')
+
+
+def test_text_under_a_question_reaches_you(try_form, worker, store, site):
+    """ "Reference", and below it what is really asked. A changed text needs a new approval."""
+    def reworded(job):
+        site.pages["page.html"] = site.pages["page.html"].replace("by someone", "by an employee")
+        assert worker.submit(job) == "new"
+    job = try_form(NAME + RESUME + with_help("Reference*", "Were you referred by someone?") + BUTTON, step=reworded, Reference="No")
+    assert try_form.prepared["answers"][2]["help"] == "Were you referred by someone?" and job["answers"] and try_form.sent() == []
+
+
+def test_a_question_asked_under_its_label_is_not_guessed(try_form):
+    page = NAME + RESUME + with_help("Location*", "Which of our offices do you prefer?") + BUTTON
+    try_form(page, step=lambda job: None)
+    assert try_form.prepared["answers"][2]["value"] is None and try_form.prepared["status"] == "questions"
+
+
+@pytest.mark.parametrize("words, status", [
+    ("Applications from automated application services will be automatically rejected.", "yours"),
+    ("We do not accept applications submitted by bots.", "yours"),
+    ("You will apply automation to our internal applications.", "ready"),
+    ("Applications are not accepted by email.", "ready"),
+])
+def test_an_employer_that_refuses_automated_applications_is_left_to_you(try_form, words, status):
+    try_form(f"<p>About us. {words} Join us!</p>" + NAME + RESUME + BUTTON, step=lambda job: None)
+    assert try_form.prepared["status"] == status and (words in try_form.prepared["note"]) == (status == "yours")
+
+
 CONSENTS = """<fieldset class="checkbox" id="qs"><legend>Topics*</legend><div><input type="checkbox" id="t1" name="q[]"><label for="t1">Imaging</label></div>
 <div><input type="checkbox" id="t2" name="q[]"><label for="t2">Proteins</label></div></fieldset>
 <div class="checkbox"><input type="checkbox" id="keep" name="retention" aria-required="false"><label for="keep">I agree to let Acme keep my data</label></div>

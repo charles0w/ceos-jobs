@@ -76,7 +76,7 @@ def memorable(answers: list[dict]) -> set[str]:
     has no text, or appears twice on the form, cannot be told apart next time."""
     times = Counter(norm(a["label"]) for a in answers)
     return {a["key"] for a in answers if a["kind"] not in ("file", "checkbox") and len(a["options"]) != 1
-            and not CONSENT.search(a["label"]) and not any(re.match(r"(yes\W+)?i (agree|consent|accept|certify|acknowledge|"
+            and not CONSENT.search(f"{a['label']} {a.get('help', '')}") and not any(re.match(r"(yes\W+)?i (agree|consent|accept|certify|acknowledge|"
                                                                     r"understand|confirm)\b", o, re.I) for o in a["options"])
             and not a["label"].startswith("(question with no label") and times[norm(a["label"])] == 1}
 

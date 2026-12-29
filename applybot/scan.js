@@ -46,7 +46,10 @@
     const label = strip(raw);
     // A question we cannot read must reach you, never slip through as an optional blank.
     if (!label) return push(els, '(question with no label, see the preview)', kind, kind !== 'file', options);
-    out.push({label, kind, required: required || starred(raw), options, selector: tag([els].flat())});
+    // Sites print more under a question, and that can be the real question or the text you agree to.
+    const near = [els].flat()[0].closest('[data-field-path],.ashby-application-form-field-entry,.field-wrapper,fieldset,.field');
+    const help = text(near && near.querySelector('.ashby-application-form-question-description,.question-description'));
+    out.push({label, help, kind, required: required || starred(raw), options, selector: tag([els].flat())});
   };
 
   const controls = [...document.querySelectorAll('input,select,textarea,[contenteditable=true]')].filter(el =>

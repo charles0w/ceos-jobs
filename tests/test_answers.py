@@ -674,3 +674,20 @@ def test_accept_and_missing():
     with pytest.raises(ValueError):
         accept({**box, "kind": "date", "options": []}, "next May")
     assert missing([box, {**box, "value": []}, {**box, "value": "No"}, {**box, "required": False}]) == [box, {**box, "value": []}]
+
+
+@pytest.mark.parametrize("label", [
+    "School & Expected Graduation Date", "University and graduation year", "Graduation date and school", "Degree and expected graduation date",
+    "Name of school / graduation year"])
+def test_two_things_in_one_box_are_asked(label):
+    """Answering only the date would leave out the school."""
+    check(label, {}, options=())
+
+
+@pytest.mark.parametrize("label, options, want", [
+    ("Please select your State", ("California", "Michigan"), "California"), ("Please confirm your City and State", (), "Berkeley, California"),
+    ("Please confirm which country you currently reside in", ("Albania", "United States"), "United States"),
+    ("GitHub or portfolio link", (), "github.com/sam")])
+def test_plain_facts_in_other_words(label, options, want):
+    profile = {**PROFILE, "identity": {**PROFILE["identity"], "github": "github.com/sam"}}
+    assert ask(label, "select" if options else "text", options, profile=profile) == want

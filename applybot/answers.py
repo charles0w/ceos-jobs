@@ -96,7 +96,7 @@ SPONSOR = MAY_WORK | VISAS | set("""any no sponsor sponsors sponsored sponsoring
     example eg ie etc like including include includes existing other another permit green card tier curricular
     practical optional training plan student in order ensure join joining onboard anticipate may might immediate
     immediately independent within next year years month months written submission government agency additional summer
-    via otherwise""".split())
+    via otherwise academic arrangement arrangements similar""".split())
 ON_VISA = JOB | VISAS | set("""authorization work working employment require need have hold using use visa visas
     status student trainee temporary curricular practical optional training extension similar such other eg etc any
     and school university program intern""".split())
@@ -154,6 +154,7 @@ class Field:
     options: list[str] = field(default_factory=list)
     n: int = 0                     # which occurrence, when a label repeats
     selector: str = ""             # only valid while the page is open
+    help: str = ""                 # what the site prints under the question
 
     @property
     def key(self) -> str:
@@ -171,6 +172,7 @@ class Answer:
     source: str                    # profile | answers.yaml | saved | you | cleared (by you) | blank
     also: list[str] = field(default_factory=list)    # other spellings, for a search box that may not know the first
     offers: list[str] = field(default_factory=list)  # what a search box offered when none of them clearly fit
+    help: str = ""
 
     def dump(self) -> dict:
         return asdict(self)
@@ -387,7 +389,8 @@ class Resolver:
     # -- public ---------------------------------------------------------------
     def answer(self, f: Field) -> Answer:
         def made(value, source):
-            return Answer(f.key, f.label, f.kind, f.required, f.options, value, source if value is not None else "blank")
+            return Answer(f.key, f.label, f.kind, f.required, f.options, value, source if value is not None else "blank",
+                          help=f.help)
 
         if f.kind == "file":
             # Files are named here and attached only after you approve.
@@ -402,8 +405,10 @@ class Resolver:
         # A lone tick box, or a list with one choice, is a consent or a statement. That is never ours to give,
         # and agreeing with one company is not agreeing with the next.
         consent = f.kind == "checkbox" or len(f.options) == 1 or STATEMENT.search(f.label) is not None
+        # "Reference", and below it "Were you referred by someone?". The label alone does not say what is asked.
+        elsewhere = "?" in f.help and "?" not in f.label
         for scope in (f"{self.company.lower()}|{name}", f"*|{name}"):
-            if scope in self.saved and not (consent and scope.startswith("*")):
+            if scope in self.saved and not ((consent or elsewhere) and scope.startswith("*")):
                 return made(self._reuse(f, self.saved[scope]), "saved")
         for entry in self.custom:
             if entry.get("company") and entry["company"].lower() != self.company.lower():
@@ -412,7 +417,7 @@ class Resolver:
                 raw = entry["answer"]
                 raw = raw.replace("{company}", self.company) if isinstance(raw, str) else raw
                 return made(self._fit(f, raw, every=True), "answers.yaml")
-        if consent or FOLLOW_UP.search(f.label.strip()):
+        if consent or elsewhere or FOLLOW_UP.search(f.label.strip()):
             return made(None, "blank")
         raw = self._known(f)
         a = made(self._fit(f, raw), "profile")
@@ -536,14 +541,14 @@ class Resolver:
         state = [x for x in (who.get("state"), who.get("state_code")) if x]
         full = " ".join(str(x) for x in (first, last) if x)
         in_us = self._countries() == US_NAMES
-        what = r"^(please (provide|enter|list|confirm) |what is )?(your )?"
+        what = r"^(please (provide|enter|list|confirm|select) |what is )?(your )?"
 
         if named := re.search(what + r"(full |complete )?legal name(?P<on_id> (as|on|with|including) .*)?$", q):
             return who.get("legal_name") or (None if named["on_id"] else full)
         lives = r"(currently |presently )?(reside|live|located|based|living|residing)"
         if len(q.split()) <= 16 and not has(r"permanent|citizen|nationality|authori|college|university|school|company|\bwill\b|"
                                             r"during|includ(?!e your)|\b(any|work|job|role)\b|following"):
-            if has(rf"^(please )?(select|provide|which|what|in (which|what)|where)\b.*\bcountry\b.*{lives}") \
+            if has(rf"^(please )?(select|provide|confirm|which|what|in (which|what)|where)\b.*\bcountry\b.*{lives}") \
                     and not has(r"\bstate|city") or has(r"^(current )?country( of residence)?$"):
                 return self._country(who)
             if has(rf"\b(state|state or province|state/province|state/region)\b.*{lives}") \
@@ -573,7 +578,10 @@ class Resolver:
             (r"^(personal |your )?(website|portfolio|website/portfolio|portfolio/website)( url| link)?$", who.get("website")),
             (r"^street( address)?$|^address (line )?1$|^street address line 1$", who.get("street")),
             (what + r"((current |full |physical |mailing |current full )?address)$", address),
+            (r"^(your )?(git ?hub (or|and/or) (portfolio|website)|(portfolio|website) (or|and/or) git ?hub)( url| link| profile)?$",
+             who.get("github") or who.get("website")),
             (what + r"(current )?city(/town)?$", city),
+            (what + r"(current )?city (and|/|&) state$", location if city and state and not f.options else None),
             (what + r"(current )?(u\.s\. )?state(/province|/region|/province/region)?$", state),
             (what + r"(current )?(zip|postal|zip ?/ ?postal|postal ?/ ?zip)( ?code)?$", who.get("zip")),
             (what + r"(current )?location( city)?$|^where are you (currently )?(located|based|living)$|"
@@ -736,6 +744,10 @@ class Resolver:
                 if has(pattern + piece + "$"):
                     value = edu.get(f"{part}_{piece}")
                     return MONTH_NAMES[_month(value) - 1] if piece == "month" and _month(value) else value
+        # "School and graduation date" asks for two things.
+        other = r"(name|school|university|college|city|address|degree|program)"
+        if has(rf"^{other}\b|\b{other} (and|/)|(date|year|month|graduation) (and |/ ?)?{other}$"):
+            return None
         if not has(r"^(expected|anticipated) graduation$|\bgraduation (date|month|year|term|timeline|semester|season)\b|"
                    r"\b(when|date|month|year|term)\b.*\b(graduate|graduating|graduation)\b") \
                 or has(r"\b(after|before|prior|since|upon|until|following|post|start|starting|begin|available|relocate|plans?|full-time|how|"
@@ -772,7 +784,9 @@ class Resolver:
                 r"are you (comfortable|ok|okay) with this( requirement| expectation)?)$", ask)):
             return self._on_site(ask, q)
         if not re.search(r"\bend\b|latest", q) and re.search(
-                r"earliest (available |possible )?start|available start date|^start date availability|when can you start( work\w*)?$|"
+                r"earliest (available |possible )?start|available start date|^start date availability|when can you start( work\w*| (the |this |your )?internship)?$|"
+                r"^please provide your date of availability$|"
+                r"^when is the earliest (date )?(that )?you (can|could|would want to|would be able to) start( work\w*| with us)*$|"
                 r"(when|what date).*\byou (be )?(available|able) to (start|begin)( work(ing)?)?$", ask):
             return self._start(q, f)
         if self.past and (m := re.search(r"^(?:have|were|did|are) you (?:(?:previously|currently|ever|been) )*(?:employed|worked|work) "
