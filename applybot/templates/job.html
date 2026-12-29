@@ -26,8 +26,8 @@
     {% elif a.kind == "textarea" %}<textarea id="a{{ i }}" name="a{{ i }}" rows="6" {% if most %}aria-describedby="m{{ i }}"{% endif %}>
 {{ a.value or "" }}</textarea>
     {% else %}<input type="{{ input_type(a) }}" id="a{{ i }}" name="a{{ i }}" value="{{ a.value or '' }}" {% if most %}aria-describedby="m{{ i }}"{% endif %} {% if a.offers %}list="l{{ i }}"{% endif %}>{% endif %}
-    {% if a.offers %}<datalist id="l{{ i }}">{% for o in a.offers %}<option value="{{ o }}"></option>{% endfor %}</datalist>
-    <p class="dim">Your answer was not clearly one of the site's choices. It offers: {{ a.offers|join("; ") }}</p>
+    {% if a.offers %}<datalist id="l{{ i }}">{% for o in a.offers %}<option value="{{ o }}"></option>{% endfor %}</datalist>{% endif %}
+    {% if a.tried and not a.value %}<p class="warn">The site does not take "{{ a.tried }}".{% if a.offers %} It offers: {{ a.offers|join("; ") }}{% endif %}</p>
     {% elif a.kind == "combobox" and not a.options and not a.value %}<p class="dim">The site looks this up in its own list, so write it the way a list would.</p>{% endif %}
     <div class="foot dim">
       {% if most %}<span class="limit" id="m{{ i }}" data-most="{{ most[0] }}" data-unit="{{ most[1] }}">Limit: {{ most[0] }} {{ most[1] }}</span>{% endif %}
@@ -83,8 +83,9 @@
 <form method="post" action="{{ url_for('move', job_id=job.id) }}">
   <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="seen" value="{{ job.updated_at }}">
   <h2>{{ "Other choices" if editable else "What next?" }}</h2>
-  <div class="buttons">{% for do, label in moves %}<button name="do" value="{{ do }}" {% if do == "done" and not editable %}class="go"{% endif %}>
-    {{- "Stop and skip this job" if do == "skip" and job.status == "approved" else "Mark submitted" if do == "done" and job.status in ("yours", "check") else label }}</button>{% endfor %}</div>
+  <div class="buttons">{% if job.status == "yours" and not job.answers and web_link %}<a class="go" href="{{ job.url }}" target="_blank" rel="noreferrer noopener">Open the posting</a>{% endif %}
+  {% for do, label in moves %}<button name="do" value="{{ do }}" {% if do == "done" and not editable and job.answers %}class="go"{% endif %}>
+    {{- "Stop and skip this job" if do == "skip" and job.status == "approved" else "Mark submitted" if do == "done" and job.answers and job.status in ("yours", "check") else label }}</button>{% endfor %}</div>
 </form>
 {% endif %}
 {% for name in shots %}

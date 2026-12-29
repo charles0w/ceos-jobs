@@ -513,8 +513,8 @@ def test_the_page_shows_the_text_under_a_question(web, put):
 
 
 def test_the_page_shows_what_a_search_box_offers(web, put):
-    page = web.text(f"/job/{put('questions', [dict(q('School', 'combobox'), offers=['Ann Arbor', EVIL])])}")
-    assert '<option value="Ann Arbor">' in page and "It offers: Ann Arbor;" in page and EVIL not in page
+    page = web.text(f"/job/{put('questions', [dict(q('School', 'combobox'), tried='Michigan', offers=['Ann Arbor', EVIL])])}")
+    assert '<option value="Ann Arbor">' in page and 'does not take "Michigan". It offers: Ann Arbor;' in page and EVIL not in page
 
 
 def test_a_blank_you_approve_stays_blank(web, put, store):

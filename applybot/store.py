@@ -20,6 +20,12 @@ from pathlib import Path
 # check      submit was pressed but no confirmation was seen. Never retried by itself.
 # failed     something broke before submitting; safe to retry
 # skipped    you said no, or a filter did
+STATUS = {
+    "new": "Waiting to be read", "questions": "Needs your answers", "ready": "Ready to approve",
+    "approved": "Approved, waiting its turn", "submitting": "Being sent now", "submitted": "Submitted",
+    "yours": "Finish by hand", "check": "May or may not have been sent", "failed": "Stopped before sending",
+    "skipped": "Skipped",
+}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, ats TEXT NOT NULL, board TEXT, job_id TEXT,
@@ -36,7 +42,11 @@ TRY = 1  # seconds between looks at a file that another program holds
 
 
 def file_hash(path: str | Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return bytes_hash(Path(path).read_bytes())
+
+
+def bytes_hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def plan_hash(answers: list[dict], resume_hash: str) -> str:

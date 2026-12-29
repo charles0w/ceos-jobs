@@ -8,4 +8,3 @@
 # - match: "^why .*(company|us|here)"
 #   company: "Stripe"
 #   answer: "..."
-[]

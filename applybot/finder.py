@@ -25,6 +25,7 @@ from .config import TEMPLATES
 from .filters import (DEGREES, category_name, degree_name, in_us, is_internship, right_degree, right_field, right_season,
                       states_season)
 from .names import proper_name
+from .store import STATUS
 from .net import TROUBLE, BadReply, fetch, get
 
 BAD_ROW = (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError)
@@ -443,7 +444,7 @@ def add_link(store, url: str) -> tuple[int | None, str]:
     """Queue a link you pasted. Returns (job id, message)."""
     link = links.parse(url)
     if known := store.by_key(link.key):
-        return known["id"], f"already in your list ({known['status']})"
+        return known["id"], f"already in your list ({STATUS[known['status']].lower()})"
     host = re.sub(r"^(www|jobs|careers)\.", "", urlsplit(url.strip()).hostname)
     link, final = resolve_board(store, link, host.split(".")[0])
     info = describe(link) or {}
@@ -454,7 +455,7 @@ def add_link(store, url: str) -> tuple[int | None, str]:
         _look_again(store, job_id, link, host.split(".")[0])
     if job_id is None:  # the finder queued it while we looked it up
         known = store.by_key(link.key)
-        return known["id"], f"already in your list ({known['status']})"
+        return known["id"], f"already in your list ({STATUS[known['status']].lower()})"
     return job_id, "added"
 
 

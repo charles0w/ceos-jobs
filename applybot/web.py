@@ -19,16 +19,10 @@ from werkzeug.exceptions import HTTPException, InternalServerError
 from . import finder, links
 from .answers import accept, missing, norm
 from .config import Config
-from .store import Store, file_hash, plan_hash
+from .store import STATUS, Store, file_hash, plan_hash
 from .worker import MAYBE_SENT, midnight, refresh_waiting
 
 EDITABLE = ("ready", "questions")
-STATUS = {
-    "new": "Waiting to be read", "questions": "Needs your answers", "ready": "Ready to approve",
-    "approved": "Approved, waiting its turn", "submitting": "Being sent now", "submitted": "Submitted",
-    "yours": "Finish by hand", "check": "May or may not have been sent", "failed": "Stopped before sending",
-    "skipped": "Skipped",
-}
 # Button: (label, where it leads, from where). Nothing here can interrupt a job that is being sent.
 # None leads back to where its answers stand, so that nothing you typed is lost.
 MOVES = {
@@ -98,7 +92,8 @@ def standing(item: dict) -> str:
 def buttons(item: dict) -> dict[str, str]:
     """The moves this job allows, with their labels. What the site confirmed cannot be undone, what you said can."""
     return {do: label for do, (label, _, origin) in MOVES.items() if item["status"] in origin
-            and (do != "undo" or item["note"].startswith(SAID_SO))}
+            and (do != "undo" or item["note"].startswith(SAID_SO))
+            and (do != "retry_unsent" or item["answers"])}  # nothing was filled in, so nothing can start over
 
 
 def mark(value) -> str:

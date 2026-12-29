@@ -76,6 +76,8 @@ This fills in a real form and presses the real button, but catches the applicati
 uv run applybot rehearse "link to a Greenhouse or Ashby job"
 ```
 
+To find such a link, run `uv run applybot find`. The jobs marked `*` are on a site applybot can fill in. If there are none this week, raise `max_age_days` in `settings.yaml` for a moment.
+
 Keep the quotes around the link. It prints each answer and marks the questions you would still have to answer. It does not touch your job list.
 
 Some things still reach the site. Opening the form is an ordinary visit to the page. A box that suggests places or schools while you type sends what is typed into it, such as your city, to get the suggestions.
@@ -93,7 +95,7 @@ Open http://127.0.0.1:8765 and leave the terminal open. Applybot looks for jobs 
 | `uv run applybot init` | Create your private folder. Never overwrites a file |
 | `uv run applybot init --from <folder>` | The same, copying settings files you already have |
 | `uv run applybot check` | Say what is missing from your setup |
-| `uv run applybot find` | List matching jobs without queueing them |
+| `uv run applybot find` | List matching jobs from the shared list and `watch` without queueing them. `*` marks the ones applybot can fill in |
 | `uv run applybot add "<link>" ...` | Queue jobs you found yourself. You can also paste links on the page |
 | `uv run applybot rehearse "<link>"` | The same practice run as above |
 | `uv run applybot run` | Find, fill, and submit what you approve |
@@ -114,7 +116,7 @@ Your private folder is `.ceos-jobs` in your home folder. It starts with a dot, s
 | `answers.yaml` | Your own answers to extra questions, for one company or all |
 | `settings.yaml` | Which jobs to look for, companies to watch, daily limits |
 
-Each file explains its entries. Start lines with spaces, not tabs. Restart applybot after a change.
+Each file explains its entries. Start lines with spaces, not tabs. Restart applybot after a change. Applications that still wait for you are then filled in again from the new profile. What you typed for them stays.
 
 Jobs come from two places:
 

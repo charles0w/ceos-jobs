@@ -171,7 +171,8 @@ class Answer:
     value: str | list[str] | None  # None means nobody has answered it
     source: str                    # profile | answers.yaml | saved | you | cleared (by you) | blank
     also: list[str] = field(default_factory=list)    # other spellings, for a search box that may not know the first
-    offers: list[str] = field(default_factory=list)  # what a search box offered when none of them clearly fit
+    tried: str = ""                                  # an answer of yours that the form would not take
+    offers: list[str] = field(default_factory=list)  # what its search box offered instead
     help: str = ""
 
     def dump(self) -> dict:

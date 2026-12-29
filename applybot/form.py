@@ -41,8 +41,9 @@ SAVES = re.compile(r"ApiSetFormValue|ApiCreateFileUpload|ApiAddManyFiles|ApiSubm
 # Everything the form holds right now, as one text.
 CONTENTS = """() => JSON.stringify([...document.querySelectorAll(
   'input:not([type=hidden]),select,textarea,[contenteditable=true],[aria-pressed],.select__single-value,.select__multi-value__label')]
-  .filter(e => !/captcha|turnstile/i.test((e.name || '') + e.id))
+  .filter(e => e.getClientRects().length && !/captcha|turnstile/i.test((e.name || '') + e.id))
   .map(e => /^(checkbox|radio)$/.test(e.type) ? e.checked : e.getAttribute('aria-pressed') || (e.value ?? e.textContent)))"""
+PLACE = re.compile(r"\b(locat\w*|city|town|where|address|resid\w*|liv(e|ing)|based|state|country)\b", re.I)
 CHALLENGE = ('iframe[src*="recaptcha"][src*="bframe"], iframe[src*="hcaptcha"][src*="challenge"],'
              ' iframe[title*="challenge" i]')
 
@@ -114,8 +115,9 @@ class Saves:
             return False  # the page moved on and the body is gone; the status said it was fine
 
 
-def read(page) -> list[Field]:
-    """Every question on the page, with the choices each dropdown offers."""
+def read(page, plan: dict[str, dict] | None = None) -> list[Field]:
+    """Every question on the page, with the choices each dropdown offers. A list that had choices when `plan`
+    was made gets more time to show them."""
     fields, seen = [], Counter()
     for raw in page.evaluate(SCAN):
         f = Field(**raw)
@@ -123,19 +125,19 @@ def read(page) -> list[Field]:
         f.n = seen[norm(f.label)]
         seen[norm(f.label)] += 1
         if f.kind == "combobox":
-            f.options = _choices(page, f)
+            f.options = _choices(page, f, 6000 if (plan or {}).get(f.key, {}).get("options") else 1000)
             if f.options and _is_multi(page, f):
                 f.kind = "checkboxes"  # a dropdown that takes several answers
         fields.append(f)
     return fields
 
 
-def _choices(page, f: Field) -> list[str]:
+def _choices(page, f: Field, timeout: int) -> list[str]:
     """What a dropdown offers, looked up once per control while the page is open."""
     box = page.locator(f.selector)
     known = box.get_attribute("data-applybot-choices")
     if known is None:
-        known = json.dumps(_peek(page, box))
+        known = json.dumps(_peek(page, box, timeout))
         box.evaluate("(el, v) => el.setAttribute('data-applybot-choices', v)", known)
     return json.loads(known)
 
@@ -159,10 +161,10 @@ def _open(page, box, timeout: int) -> bool:
         return False
 
 
-def _peek(page, box) -> list[str]:
+def _peek(page, box, timeout: int) -> list[str]:
     """Open a dropdown, note its choices, close it. Empty means it is a type-to-search box."""
     options = []
-    if _open(page, box, 600):
+    if _open(page, box, timeout):
         options = [clean(t) for t in page.locator(OPTION).all_inner_texts()]
     page.keyboard.press("Escape")
     page.wait_for_timeout(60)
@@ -170,9 +172,10 @@ def _peek(page, box) -> list[str]:
     return options if len(options) < 60 else []
 
 
-def fill(page, fields: list[Field], answers: list[dict], resume: Path | None, saves: Saves) -> list[str]:
+def fill(page, fields: list[Field], answers: list[dict], resume: dict | None, saves: Saves) -> list[str]:
     """Put the planned answers in, and return a note for each one the page did not take.
 
+    `resume` is the approved file itself (name, mimeType, buffer), as the one on disk may have changed since.
     `resume=None` is the preview. It leaves files alone, and settles search boxes: another of your spellings
     may be the one the site knows, and when none is, the question becomes yours, with what the site offers."""
     trouble: dict[str, str] = {}
@@ -193,11 +196,18 @@ def fill(page, fields: list[Field], answers: list[dict], resume: Path | None, sa
             _put(page, f, plan[f.key])
         except FormError as err:
             if resume is None and err.offers is not None:
-                plan[f.key] = _settle_search(page, f, given[f.key], err.offers)
+                if note := _settle_search(page, f, given[f.key], err.offers):
+                    trouble[f.key] = note
+                plan[f.key] = given[f.key]["value"]
             else:
                 trouble[f.key] = str(err)
         except Exception as err:
             trouble[f.key] = f"could not fill {f.label!r}: {str(err).splitlines()[0]}"
+    if resume is None:  # you approve the site's own wording: "Berkeley, California, United States"
+        for f in fields:
+            if f.kind == "combobox" and not f.options and plan.get(f.key) and not _gone(page, f) and \
+                    (picked := page.locator(f.selector).get_attribute("data-applybot-picked")):
+                given[f.key]["value"] = plan[f.key] = picked
     # Leaving a box makes Ashby save it. If pressing submit is what leaves it, the press is ignored.
     page.evaluate("document.activeElement && document.activeElement.blur()")
     page.wait_for_timeout(300)
@@ -209,16 +219,22 @@ def fill(page, fields: list[Field], answers: list[dict], resume: Path | None, sa
     return list({**wrong, **trouble}.values())
 
 
-def _settle_search(page, f: Field, answer: dict, offers: list[str]) -> str | None:
+def _settle_search(page, f: Field, answer: dict, offers: list[str]) -> str:
+    """The site does not know this answer. Try your other spellings, else leave it to you. Returns a note then."""
     for other in answer.get("also", []):
         try:
             _put(page, f, other)
             answer["value"] = other
-            return other
+            return ""
         except FormError as err:
             offers = offers or err.offers or []
-    answer.update(value=None, source="blank", offers=offers[:12])
-    return None
+    try:
+        page.locator(f.selector).fill("")
+    except Exception:
+        pass  # check() says so if something is left in the box
+    tried = answer["value"]
+    answer.update(value=None, source="blank", tried=tried, offers=offers[:12])
+    return f"the site does not know {tried!r} for {f.label!r}"
 
 
 def check(page, fields: list[Field], answers: list[dict]) -> dict[str, str]:
@@ -244,13 +260,13 @@ def _gone(page, f: Field) -> bool:
     return not page.locator(f.selector).count()
 
 
-def _attach(page, f: Field, resume: Path) -> None:
-    page.locator(f.selector).set_input_files(str(resume))
-    shown = page.get_by_text(resume.name).first
+def _attach(page, f: Field, resume: dict) -> None:
+    page.locator(f.selector).set_input_files(resume)
+    shown = page.get_by_text(resume["name"]).first
     try:
         shown.wait_for(timeout=30000)
     except Exception:
-        raise FormError(f"the site did not take {resume.name}") from None
+        raise FormError(f"the site did not take {resume['name']}") from None
     page.wait_for_timeout(1500 if "lever.co" in page.url else 300)  # Lever fills boxes from the file
 
 
@@ -320,7 +336,7 @@ def _pick(page, f: Field, box, value: str) -> None:
             found = found or bool(texts)
             # Some school lists add the country and web address on lines of their own.
             names = [clean(t) if f.options else clean(t.strip().split("\n")[0]) for t in texts]
-            hit = _match(names, value, whole=bool(f.options), settled=same >= 4)
+            hit = _match(names, value, whole=bool(f.options), settled=same >= 4, place=bool(PLACE.search(f.label)))
             if hit is not None and names.count(names[hit]) > 1 and len({t for t, n in zip(texts, names) if n == names[hit]}) > 1:
                 hit = None  # one name, two countries
             if hit is not None and _click_option(page, hit, texts[hit]):
@@ -355,16 +371,17 @@ def _means(text: str, value: str) -> bool:
     return bool(loose(value)) and loose(re.sub(r"\s\+\d+$", "", text)) in (loose(value), loose(value) + " united states")
 
 
-def _match(texts: list[str], value: str, whole: bool, settled: bool = True) -> int | None:
+def _match(texts: list[str], value: str, whole: bool, settled: bool = True, place: bool = True) -> int | None:
     """Which choice is meant, or None unless exactly one fits.
 
     When you picked from the list itself (`whole`), only that exact text will do. Search boxes may offer
-    "Berkeley, California, United States" for "Berkeley", which is only clear once the list has settled."""
+    "Berkeley, California, United States" for "Berkeley", which is only clear once the list has settled. That goes for
+    places only: "Queen's University, Ontario" is not simply "Queen's University"."""
     texts, value = [clean(t) for t in texts], clean(value)
     hits = [i for i, t in enumerate(texts) if t == value]
     if not whole:
         hits = hits or [i for i, t in enumerate(texts) if _means(t, value)]
-        if not hits and settled and loose(value):
+        if not hits and settled and place and loose(value):
             hits = [i for i, t in enumerate(texts) if any(loose(t[:m.start()]) == loose(value) for m in re.finditer(",", t))]
     return hits[0] if hits and len({texts[i] for i in hits}) == 1 else None
 

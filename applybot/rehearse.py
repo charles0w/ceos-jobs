@@ -71,6 +71,7 @@ class Guard:
         self.postings: list = []           # replies that hold an Ashby form
         self.forms: dict[str, dict] = {}   # those forms, with what has been filled in so far
         self.upload_name = ""
+        self.private: set[str] = set()     # your name, email and so on, in lower case
 
     def attach(self, context) -> None:
         context.add_init_script(PAGE_SETUP)
@@ -94,7 +95,7 @@ class Guard:
             if r.resource_type == "script":
                 return route.fulfill(status=200, content_type="application/javascript", body=BOT_CHECK)
             return route.abort()
-        if is_read(r.method, r.url, body):
+        if is_read(r.method, r.url, body) and not self._tells(r.url):
             if r.is_navigation_request() and not self._first_load(r):
                 return route.fulfill(status=200, content_type="text/html", body="<p>Rehearsal: the page moved on.</p>")
             return route.fallback()
@@ -105,6 +106,10 @@ class Guard:
             return route.fulfill(status=201, content_type="application/xml", body=S3_REPLY, headers=cors)
         return route.fulfill(status=200, content_type="application/json", body=json.dumps(self._reply(r.url, body)),
                              headers=cors)
+
+    def _tells(self, url: str) -> bool:
+        """An address can carry what was typed as well: /autosave?name=Sam."""
+        return any(v.strip().lower() in self.private for _, v in parse_qsl(urlparse(url).query))
 
     def _reply(self, url: str, body: bytes) -> dict:
         """What the site itself would answer, so the page carries on as it would for real."""

@@ -399,7 +399,7 @@ def test_company_names_a_windows_console_cannot_show(run, cfg, monkeypatch):
     out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
     monkeypatch.setattr(sys, "stdout", out)
     monkeypatch.setattr(finder, "fetch", lambda *a, **k: ([], None))
-    monkeypatch.setattr(finder, "from_feed", lambda *a: [dict(company="株式会社", title="Intern", places=[], url="u", posted_at=1)])
+    monkeypatch.setattr(finder, "from_feed", lambda *a: [dict(company="株式会社", title="Intern", places=[], url="https://x.example/1", posted_at=1)])
     assert cli.main(["find"]) == 0
     out.seek(0)
     assert "???? | Intern" in out.read()
@@ -560,3 +560,27 @@ def test_stopping_the_questions_creates_nothing(run, tmp_path, monkeypatch):
     monkeypatch.setattr("builtins.input", _input)
     code, said = run("init")
     assert code == 130 and "Stopped." in said and not (tmp_path / "home").exists()
+
+
+@pytest.mark.parametrize("section, key, typed, hint", [
+    ("identity", "state_code", "California", "two letters"), ("identity", "zip", "9461", "five digits"), ("education", "gpa", "abc", "a number"),
+    ("education", "graduation", ["Someday"], "a month and a year"), ("education", "graduation_year", 28, "four digits"),
+    ("availability", "start_date", "May 24 2027", "2027-05-24")])
+def test_check_points_out_likely_typing_mistakes(cfg, section, key, typed, hint):
+    assert not [n for n in config.notes(cfg) if "It should" in n]
+    cfg.profile[section][key] = typed
+    assert [n for n in config.notes(cfg) if f"{section}.{key}" in n and hint in n]
+
+
+def test_check_points_out_a_value_cut_off_by_a_comment(cfg):
+    path = cfg.home / "profile.yaml"
+    path.write_text("identity:\n  street: 12 Main St #4\n  city: Berkeley  # where I live now\n", encoding="utf-8")
+    assert [n for n in config.notes(cfg) if "comment" in n] == \
+        ["profile.yaml: street was read as '12 Main St', because # starts a comment. Put the whole value in quotes"]
+
+
+def test_the_examples_in_the_answers_file_work_as_they_are(cfg):
+    path = cfg.home / "answers.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace('# - match: "relat', '- match: "relat', 1).replace('#   answer: "No"', '  answer: "No"', 1),
+                    encoding="utf-8")
+    assert [a["answer"] for a in config.load().answers] == ["No"]

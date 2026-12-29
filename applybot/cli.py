@@ -85,7 +85,7 @@ def _run(cfg, store) -> None:
     from werkzeug.serving import make_server
 
     from .web import create
-    from .worker import Worker
+    from .worker import Worker, read_again_if_changed
 
     port = cfg.settings["port"]
     server = make_server("127.0.0.1", port, create(cfg, store), threaded=True)
@@ -102,8 +102,11 @@ def _run(cfg, store) -> None:
 
     threading.Thread(target=look, daemon=True).start()
     # Not "localhost": another program may answer to that name over IPv6.
-    print(f"Review applications at http://127.0.0.1:{port}  (Ctrl+C to stop)\n"
-          "The first round of job boards takes about five minutes.")
+    print(f"Review applications at http://127.0.0.1:{port}  (Ctrl+C to stop)")
+    if cfg.settings["watch_feed_boards"]:
+        print("The first round of job boards takes about five minutes.")
+    if again := read_again_if_changed(cfg, store):
+        print(f"Your profile or answers changed, so {again} waiting application{'s are' if again > 1 else ' is'} filled in again.")
     with Worker(cfg, store) as worker:
         failures = 0
         while True:
@@ -150,9 +153,11 @@ def _find(settings: dict) -> None:
                 items += finder.from_board(ats, board, settings)
             except BAD_REPLY as err:
                 print(network(err, f"{ats}/{board}"), file=sys.stderr)
-    for i in sorted(items, key=lambda i: -(i["posted_at"] or 0)):
-        print(f"{i['company']} | {i['title']} | {'; '.join(i['places'])} | {i['url']}")
-    print(f"{len(items)} matching job{'' if len(items) == 1 else 's'}")
+    can_fill = lambda i: links.parse(i["url"]).ats in links.AUTO | links.ASSISTED
+    for i in sorted(items, key=lambda i: (not can_fill(i), -(i["posted_at"] or 0))):
+        print(f"{'*' if can_fill(i) else ' '} {i['company']} | {i['title']} | {'; '.join(i['places'])} | {i['url']}")
+    print(f"{len(items)} matching job{'' if len(items) == 1 else 's'}, {sum(map(can_fill, items))} on a site applybot can fill in (*). "
+          "`run` also checks the companies' own job boards, which takes longer.")
 
 
 def _add(store: Store, urls: list[str]) -> int:
@@ -196,7 +201,8 @@ def _rehearse(cfg, link: str, out: Path | None) -> None:
         print(f"It did not get as far as submitting. {_why_it_ended(report, link)}")
     for a in report["answers"]:
         value = ", ".join(a["value"]) if isinstance(a["value"], list) else a["value"]
-        print(f"  {'*' if a['required'] else ' '} {a['label'][:80]}: {value or '(blank)'}"
+        label = a["label"] if missing([a]) or a["source"] == "sample" else a["label"][:80]
+        print(f"  {'*' if a['required'] else ' '} {label}: {value or '(blank)'}"
               + (" [sample, needs your answer]" if a["source"] == "sample" else
                  " [needs your answer]" if missing([a]) else ""))
     print("No application was sent.")

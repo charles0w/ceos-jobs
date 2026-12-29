@@ -381,10 +381,42 @@ def notes(cfg: Config) -> list[str]:
         out.append(f"settings.yaml: categories is empty, so no job in the feed fits. It uses {', '.join(FEED['categories'])}")
     if not TERM.fullmatch(cfg.settings["term"]):
         out.append(f"settings.yaml: the job feed has no term {cfg.settings['term']!r}. Write it like Summer 2027")
+    out += _slips(cfg)
     blank = [f"{name}.{key}" for name in ("work", "education") for key in template[name]
              if (cfg.profile.get(name) or {}).get(key) in (None, "", [])]
     if blank:
         out.append(f"You left these blank, so you will be asked each time: {', '.join(blank)}")
+    return out
+
+
+def _slips(cfg: Config) -> list[str]:
+    """Values that were probably typed wrong. Only a hint, because schools and countries differ."""
+    out = []
+    here = {name: cfg.profile.get(name) or {} for name in ("identity", "education", "availability")}
+    in_us = str(here["identity"].get("country") or "").lower() in ("united states", "usa", "us", "united states of america")
+    for name, key, right, what in (
+        ("identity", "state_code", r"[A-Za-z]{2}" if in_us else ".*", "two letters, like CA"),
+        ("identity", "state", r".{3,}" if in_us else ".*", "the full name, like California"),
+        ("identity", "zip", r"\d{5}(-\d{4})?" if in_us else ".*", "five digits, like 94704"),
+        ("education", "gpa", r"\d{1,2}(\.\d+)?", "a number, like 3.7"),
+        ("education", "gpa_scale", r"\d{1,3}(\.\d+)?", "a number, like 4.0"),
+        ("education", "graduation_year", r"20\d\d", "four digits, like 2028"),
+        ("availability", "start_date", r"20\d\d-\d\d-\d\d", "a date like 2027-05-24"),
+        ("availability", "end_date", r"20\d\d-\d\d-\d\d", "a date like 2027-08-20"),
+    ):
+        value = here[name].get(key)
+        if value not in (None, "", []) and not re.fullmatch(right, str(value).strip()):
+            out.append(f"profile.yaml: {name}.{key} is {str(value)!r}. It should be {what}")
+    graduation = _list(here["education"].get("graduation"))
+    if graduation and not any(re.search(r"[A-Za-z]{3}.*20\d\d|\d.*/.*20\d\d", str(g)) for g in graduation):
+        out.append(f"profile.yaml: education.graduation is {str(graduation[0])!r}. It should have a month and a year, like May 2028")
+    try:
+        lines = (cfg.home / "profile.yaml").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        lines = []
+    for line in lines:
+        if m := re.match(r"\s+(\w+):\s*([^\s\"'\[{#][^\"#]*?) #\w", line):
+            out.append(f"profile.yaml: {m[1]} was read as {m[2]!r}, because # starts a comment. Put the whole value in quotes")
     return out
 
 
