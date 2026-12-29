@@ -6,7 +6,7 @@ import os
 import re
 import shlex
 
-from .config import TEMPLATES
+from .config import STRAY, TEMPLATES
 
 # section, key, question, kind. Enter skips one, and applybot then asks you when a form needs it.
 QUESTIONS = (
@@ -32,6 +32,8 @@ QUESTIONS = (
     ("education", "graduation", "When you graduate (May 2028)", "list"),
 )
 
+MONTHS = "January February March April May June July August September October November December".split()
+
 
 def clean_path(typed: str) -> str:
     """Dragging a file into a terminal adds quotes, or a \\ before each space."""
@@ -48,18 +50,25 @@ def clean_path(typed: str) -> str:
 
 def interview(ask, say) -> str:
     """Ask everything and return the finished profile. Nothing is written until the end."""
+    def asked(prompt: str) -> str:
+        while STRAY.search(typed := ask(prompt)):
+            say("  That came with characters I can't read. Please type it again.")
+        return typed.strip()
+
     say("Press Enter to skip any question. You can change every answer later.\n")
     facts: dict[tuple[str, str], object] = {}
     for section, key, question, kind in QUESTIONS:
-        typed = ask(f"{question}{' [yes/no]' if kind == 'yes/no' else ''}: ").strip()
+        typed = asked(f"{question}{' [yes/no]' if kind == 'yes/no' else ''}: ")
         while kind == "yes/no" and typed and typed.lower() not in ("y", "yes", "n", "no"):
-            typed = ask("  Please type yes or no, or press Enter to skip: ").strip()
+            typed = asked("  Please type yes or no, or press Enter to skip: ")
         if typed:
             facts[section, key] = (typed.lower() in ("y", "yes") if kind == "yes/no" else typed if kind == "text"
                                    else [part.strip() for part in typed.split(";") if part.strip()])
-    if m := re.fullmatch(r"([A-Za-z]+)\.? (20\d\d)", " ".join(facts.get(("education", "graduation"), []))):
-        facts["education", "graduation_month"], facts["education", "graduation_year"] = m[1], m[2]
-    resume = clean_path(ask("Where is your résumé? Drag the PDF here, or press Enter to add it later: "))
+    if m := re.fullmatch(r"([A-Za-z]{3,})\.? (20\d\d)", " ".join(facts.get(("education", "graduation"), []))):
+        # "Spring 2028" names no month. That question is left for you.
+        if month := next((name for name in MONTHS if name.lower().startswith(m[1].lower())), None):
+            facts["education", "graduation_month"], facts["education", "graduation_year"] = month, m[2]
+    resume = clean_path(asked("Where is your résumé? Drag the PDF here, or press Enter to add it later: "))
     if resume:
         # A relative path means "from here" to you, but "from the private folder" to the settings file.
         resume = os.path.abspath(os.path.expanduser(resume))
