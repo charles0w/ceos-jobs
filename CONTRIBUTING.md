@@ -20,7 +20,7 @@ On Linux, add `--with-deps` if the browser does not start. To use a browser you 
 ## Changes
 
 - Start a bug fix with a test that fails.
-- To look at a real form, use `uv run applybot rehearse <link>`. Never submit a made-up application to an employer.
+- To look at a real form, use `uv run applybot rehearse "<link>"`. Never submit a made-up application to an employer.
 - Keep real personal details out of code, tests, screenshots and issues. Tests use the made-up Sam Lee in `tests/conftest.py`.
 - Open files with `encoding="utf-8"`. Windows uses something else by default.
 - Keep code small and plain, and messages short enough to act on.

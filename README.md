@@ -73,10 +73,10 @@ It lists anything missing or mistyped, and tests that the browser starts. Repeat
 This fills in a real form and presses the real button, with everything that would be sent caught on your computer:
 
 ```bash
-uv run applybot rehearse <link to a Greenhouse or Ashby job>
+uv run applybot rehearse "link to a Greenhouse or Ashby job"
 ```
 
-It prints each answer and marks the questions you would still have to answer. Your file and answers are not sent, and it does not touch your job list. Loading the form is an ordinary visit to the page.
+Keep the quotes around the link. It prints each answer and marks the questions you would still have to answer. Your file and answers are not sent, and it does not touch your job list. Loading the form is an ordinary visit to the page.
 
 ## Use it
 
@@ -92,8 +92,8 @@ Open http://localhost:8765 and leave the terminal open. Applybot looks for jobs 
 | `uv run applybot init --from <folder>` | The same, copying settings files you already have |
 | `uv run applybot check` | Say what is missing from your setup |
 | `uv run applybot find` | List matching jobs without queueing them |
-| `uv run applybot add <link> ...` | Queue jobs you found yourself. You can also paste links on the page |
-| `uv run applybot rehearse <link>` | Practice on a real form without sending anything |
+| `uv run applybot add "<link>" ...` | Queue jobs you found yourself. You can also paste links on the page |
+| `uv run applybot rehearse "<link>"` | The same practice run as above |
 | `uv run applybot run` | Find, fill, and submit what you approve |
 
 ## Settings
