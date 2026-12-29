@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import socket
@@ -243,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as err:
         print(f"Could not finish: {err}", file=sys.stderr)
     except (KeyboardInterrupt, EOFError):
+        logging.getLogger("asyncio").disabled = True  # the browser we cut off would complain while closing
         print("\nStopped.")
         return 130 if args.command != "run" else 0
     return 1

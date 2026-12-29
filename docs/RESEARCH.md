@@ -1,5 +1,7 @@
 # Jobs — Research Report
 
+> **Design note, not a guide.** Part of the author's plan for a larger project. See the [README](../README.md) for what is built.
+
 This is the consolidated research backing **Jobs**, the personal recruitment agent in the
 ceos-enterprise fleet. It exists so that future-me doesn't have to re-derive the landscape of
 job-board APIs, ATS endpoints, and automation tradeoffs from scratch. Everything here is grounded
