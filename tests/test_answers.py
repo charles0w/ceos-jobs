@@ -216,6 +216,12 @@ def everyone(value, **but):
      everyone(Y, f1=N, f1_brief=ASK, uk=N)),
     ("Will you require CPT (Curricular Practical Training) work authorization under an F-1 visa to work in this role?",
      everyone(N, f1=ASK, f1_brief=ASK, uk=ASK)),
+    ("This position requires a U.S. security clearance. Are you currently a U. S. citizen?",
+     everyone(Y, f1=N, f1_brief=N, green=N, uk=N)),
+    ("Are you able to provide proof of U.S. citizenship?", everyone(Y, f1=N, f1_brief=N, green=N, uk=N)),
+    ("If hired, can you provide proof of citizenship or verification of your legal right to work in the U.S.?", everyone(Y, uk=ASK)),
+    ("Do you now, or will you in the future, need sponsorship to live and work in the United States?",
+     everyone(N, f1=Y, f1_brief=Y, uk=Y)),
     ("Will you require CPT Authorization from your school to work as an intern?", dict(citizen=N, green=N, phd=N, minor=N)),
     ("At the time of application, are you 18+ years of age?", everyone(Y, minor=N)),
     ("Are you over the age of 18 ?", everyone(Y, minor=N)),
@@ -250,6 +256,22 @@ def test_yes_no_for_everyone(label, want):
     "Do you have 18 years of experience?",
     "Are you currently a student at an accredited university studying nursing?",
     "Is your eligibility based on a work visa?",
+    "Are you a citizen of Cuba, Iran, Sudan or Syria?",
+    "Are you a natural born U.S. citizen?",
+    "Are you a U.S. citizen or eligible for citizenship?",
+    "Are you authorized to work overtime in the US?",
+    "Have you ever worked in the US without authorization?",
+    "Have you ever required sponsorship in the US?",
+    "Did you need visa sponsorship at your last job?",
+    "Do you have any restrictions on your authorization to work in the United States?",
+    "Is your authorization to work in the US temporary?",
+    "Would you accept the job without visa sponsorship?",
+    "Are you between 16 and 18 years of age?",
+    "Were you at least 18 years old when you started college?",
+    "Is your GPA at least 3.0 out of 5.0?",
+    "Have you worked for Acme's competitors?",
+    "Are you willing to work onsite and travel?",
+    "Are you a full-time student?",
     "Can you provide documentary proof today that you will never require sponsorship from Acme?",
     "If hired for this position, are you willing to self-relocate?",
     "Please acknowledge the following: all new hires come onsite for orientation. Are you able to meet this requirement?",
@@ -276,6 +298,16 @@ def test_nobody_is_answered(label):
     "Please include where you will be located during the internship (city, state).",
     "Please include your earliest start date and latest end date.",
     "What is your permanent address?",
+    "Legal name of employer",
+    "Which university did you visit?",
+    "When can you start school?",
+    "When is the date of your graduation ceremony?",
+    "What GPA do you expect?",
+    "We are accepting candidates throughout the state of Oklahoma. Where do you live in Oklahoma?",
+    "How did you find the assessment?",
+    "How did you hear back from us last time?",
+    "What gender studies classes have you taken?",
+    "Race you have run",
     "What city and state is the college/university located in?",
     "If you're a current student please outline the program and expected year of graduation.",
     "Legal Name (if different than above)",
@@ -308,6 +340,11 @@ FOREIGN = ["Yes-I hold a temporary visa status that expires, and I will require 
     ("Are you legally authorised to work full-time in the country where this job is based?",
      ["Yes, no restriction.", "Yes, but I will need sponsorship in the future.", "No, I need sponsorship now."],
      dict(citizen=0, phd=0, minor=0, green=0, f1=1, uk=2)),
+    ("Which statement about your status in the US is true?",
+     ["I am not a U.S. citizen", "I am a citizen of another country", "I am a U.S. citizen"], {}),
+    ("Do you need visa sponsorship to work in the US?",
+     ["I do not need sponsorship now, but will in the future", "I need sponsorship now", "I will never need sponsorship"],
+     dict(citizen=2, phd=2, minor=2, green=2, f1=0, uk=1)),
     ("If you are a foreign national, will you now or in the future require sponsorship for employment visa status?", FOREIGN, {}),
     ("Are you currently eligible to work in the United States?",
      ["Yes, I am currently eligible to work in the location where this role is based.",
@@ -354,6 +391,7 @@ def test_choices_for_everyone(label, options, want):
                                        phd="05/2030", minor="05/2030")),
     ("If located in the US, in what city and state do you reside?", everyone("Berkeley, California", uk=ASK)),
     ("Please provide your full legal name as it appears on your government ID", {}),
+    ("Family name", everyone("Lee", f1="Rao-Iyer", green="Núñez", uk="ap Rhys", phd=ASK)),
     ("Last Name", everyone("Lee", f1="Rao-Iyer", green="Núñez", uk="ap Rhys", phd=ASK)),
     ("Full Name", everyone("Sam Lee", f1="Sam Rao-Iyer", green="José Núñez", uk="Siân ap Rhys", phd="Madonna")),
 ])
@@ -375,6 +413,16 @@ def test_relocation_no_means_the_job_is_elsewhere():
     check(q, dict(citizen=Y, uk=Y), location="San Jose, CA")   # they may live near enough already
     check("Are you local or willing to relocate?", dict(citizen=Y, uk=Y), location="Austin, TX")
     check(q, {}, location="London, UK")
+    # Someone who lives there should be able to pick the third choice.
+    there = [*YN, "Not applicable, I wouldn't need to relocate"]
+    check(q, {}, there, location="Berkeley, CA")
+    check(q, dict(citizen=Y, f1=N, minor=N), there, location="Austin, TX")
+
+
+def test_agreeing_with_one_company_is_not_agreeing_with_the_next():
+    saved = {"*|privacy policy": "yes", "acme|privacy policy": "yes"}
+    assert ask("Privacy Policy", "checkbox", saved=saved) == "yes"
+    assert ask("Privacy Policy", "checkbox", saved=saved, company="Other") is None
 
 
 def test_office_abroad_or_unknown_is_asked():
@@ -394,6 +442,19 @@ def test_office_abroad_or_unknown_is_asked():
 ])
 def test_where_a_job_is(place, want):
     assert is_us(place) is want
+
+
+def test_moving_abroad_is_never_assumed():
+    assert ask("Are you willing to relocate to London?", "select", YN) is None
+    assert ask("Are you willing to relocate?", "select", YN, location="New York, NY; London, UK") is None
+
+
+def test_dates_from_month_and_year_alone():
+    p = deepcopy(PROFILE)
+    p["education"] = dict(graduation_month=5, graduation_year="2028")
+    assert ask("Expected graduation date", profile=p) == "May 2028"
+    assert ask("End date month", profile=p) == "May"
+    assert ask("When do you graduate?", "select", ["Fall 2027", "Spring 2028"], profile=p) == "Spring 2028"
 
 
 def test_statements_and_single_choices_are_yours():

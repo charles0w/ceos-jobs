@@ -10,14 +10,16 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 
 NON_US = re.compile(
-    r"\b(uk|united kingdom|england|scotland|wales|britain|british|canad\w*|eu|europe\w*|emea|apac|latam|asia\w*|africa\w*|"
+    r"\b(uk|united kingdom|(?<!new )england|scotland|wales|britain|british|canad\w*|eu|europe\w*|emea|apac|latam|asia\w*|africa\w*|"
     r"(south|latin|central) america\w*|german\w*|france|french|ireland|irish|india|indian|singapore\w*|austral\w*|"
     r"japan\w*|china|chinese|hong kong|israel\w*|netherlands|dutch|belgi\w+|switzerland|swiss|austria\w*|poland|polish|"
     r"spain|spanish|portug\w+|italy|italian|greece|greek|(?<!new )mexic\w*|brazil\w*|argentin\w+|chile\w*|colombia\w*|"
     r"peru\w*|costa rica\w*|korea\w*|taiwan\w*|vietnam\w*|thailand|malaysia\w*|indonesia\w*|philippin\w+|pakistan\w*|"
     r"bangladesh\w*|sri lanka\w*|sweden|swedish|denmark|danish|norway|norwegian|finland|finnish|iceland|estonia\w*|"
     r"latvia\w*|lithuania\w*|luxembourg|czech\w*|slovakia\w*|hungar\w+|romania\w*|bulgaria\w*|serbia\w*|croatia\w*|"
-    r"ukrain\w+|russia\w*|turkey|turkish|egypt\w*|nigeria\w*|kenya\w*|saudi arabia|uae|emirates|qatar|new zealand)\b", re.I)
+    r"ukrain\w+|russia\w*|turkey|turkish|egypt\w*|nigeria\w*|kenya\w*|saudi arabia|uae|emirates|qatar|new zealand|"
+    r"cuban?|iran\w*|iraq\w*|syria\w*|sudan\w*|belarus\w*|venezuela\w*|crimea|lebanon|lebanese|jordanian?|"
+    r"nepal\w*|ghana\w*)\b", re.I)
 # Only used on locations, after US states have been ruled out ("Dublin, OH" is in the US).
 NON_US_CITY = re.compile(
     r"\b(london|toronto|vancouver|montreal|ottawa|waterloo|calgary|dublin|paris|berlin|munich|amsterdam|zurich|zug|geneva|"
@@ -34,7 +36,7 @@ US_PLACE = re.compile(
     r"rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|wisconsin|wyoming|"
     r"nyc|chicago|boston|seattle|los angeles|san francisco|san jose, ca|atlanta|denver|philadelphia)\b", re.I)
 US_NAMES = ["United States", "United States of America", "United States (USA)", "USA", "US", "United States of America (USA)"]
-NAMES_US = re.compile(r"(?<!with )(?<!for )(?<!join )(?<!about )(?<!contact )\bU\.?S\.?(A\.?)?(?!\w)|(?i:united states|\b(in|the) u\.?s\b)")
+NAMES_US = re.compile(r"(?<!with )(?<!for )(?<!join )(?<!about )(?<!contact )\bU\.? ?S\.?(A\.?)?(?!\w)|(?i:united states|\b(in|the) u\.?s\b)")
 
 # Agreeing, certifying and signing are never ours to do, however the box is drawn.
 STATEMENT = re.compile(
@@ -51,6 +53,7 @@ DECLINE = re.compile(r"^(i )?(decline|prefer not|choose not|do not (wish|want|ca
 SKIP = re.compile(r"^(n/?a|not applicable|none|other|unknown|unsure|not sure|i('m| am) not sure|maybe.*|i don'?t know|"
                   r"other please (explain|specify)|my status .* is unknown)$")
 YES_NO = re.compile(r"\b(are|is|do|does|did|will|would|have|has|can|could|were) (you|your|there)\b")
+PRESENT = re.compile(r"\b(are|do|will|would|can) (you|there)\b")  # "have you ever" and "did you" ask about the past
 OPEN_QUESTION = re.compile(r"^(please )?(which|what|when|where|why|how|describe|explain|list|specify|select|provide|is there)\b")
 
 LEVELS = {
@@ -120,9 +123,9 @@ def _is_us_place(place: str) -> bool | None:
     if code := re.search(rf",\s*({'|'.join(US_STATES)})\b", place):
         # "Bengaluru, IN", "Tel Aviv, IL" and "Toronto, CA" use country codes that are also states.
         return None if foreign and code[1] in ("CA", "CO", "DE", "IL", "IN") else True
-    if foreign:
-        return False
-    return True if US_PLACE.search(place) else None
+    if US_PLACE.search(place):
+        return None if foreign else True  # "China Lake, California", "Vancouver, Washington"
+    return False if foreign else None
 
 
 def is_us(location: str) -> bool | None:
@@ -246,7 +249,7 @@ def grade_range(text: str, scale: float) -> tuple[float, float] | None:
 
 def main_question(label: str) -> str | None:
     """The one question inside a label that may also explain things. None when it asks two."""
-    text = re.sub(r"\b([Uu])\.([Ss])\.?([Aa]\.)?(?=\W|$)", r"\1\2", label)
+    text = re.sub(r"\b([Uu])\. ?([Ss])\.?([Aa]\.)?(?=\W|$)", r"\1\2", label)
     text = re.sub(r"\b(e\.g|i\.e|etc|Inc|vs|No)\.", lambda m: m[1].replace(".", ""), text)
     text = re.sub(r"[\"“”]|\?(?=[^\s?)]*[\"”])", "", text)
     sentences = [s for s in re.split(r"(?<=[.:!?])\)?\s+(?=[A-Z(])", text.strip()) if s.strip()]
@@ -274,7 +277,7 @@ class Resolver:
                  company: str, location: str = ""):
         self.p = {name: profile.get(name) or {} for name in
                   ("identity", "work", "education", "availability", "self_id")}
-        self.past = profile.get("past_employers") or []
+        self.past = as_list(profile.get("past_employers"))
         self.how_heard = as_list(profile.get("how_heard"))
         self.custom, self.saved, self.company, self.location = custom, saved, company, location
 
@@ -293,8 +296,11 @@ class Resolver:
         # Your own words win over the built-in rules. Company-specific beats general.
         # When they do not fit what is offered, you are asked. The rules never overrule you.
         name = norm(f.label) + (f"#{f.n}" if f.n else "")  # a second "Please explain" is another question
+        # A lone tick box, or a list with one choice, is a consent or a statement. That is never ours to give,
+        # and agreeing with one company is not agreeing with the next.
+        consent = f.kind == "checkbox" or len(f.options) == 1 or STATEMENT.search(f.label) is not None
         for scope in (f"{self.company.lower()}|{name}", f"*|{name}"):
-            if scope in self.saved:
+            if scope in self.saved and not (consent and scope.startswith("*")):
                 return made(self._reuse(f, self.saved[scope]), "saved")
         for entry in self.custom:
             if entry.get("company") and entry["company"].lower() != self.company.lower():
@@ -303,8 +309,7 @@ class Resolver:
                 raw = entry["answer"]
                 raw = raw.replace("{company}", self.company) if isinstance(raw, str) else raw
                 return made(self._fit(f, raw, every=True), "answers.yaml")
-        # A lone tick box, or a list with one choice, is a consent or a statement. That is never ours to give.
-        if f.kind == "checkbox" or len(f.options) == 1 or STATEMENT.search(f.label) or FOLLOW_UP.search(f.label.strip()):
+        if consent or FOLLOW_UP.search(f.label.strip()):
             return made(None, "blank")
         return made(self._fit(f, self._known(f)), "profile")
 
@@ -349,7 +354,7 @@ class Resolver:
             if matched:
                 return value
         # Anything asking about someone else is not about you.
-        if re.search(r"relative|family|friend|referr|emergency|manager|supervisor|\breferences?\b|spouse|parent|recruiter", q) \
+        if re.search(r"relative|family(?! name)|friend|referr|emergency|manager|supervisor|\breferences?\b|spouse|parent|recruiter", q) \
                 and not re.search(r"^how did you|^where did you", q):
             return None
         # The second "School" or "Email" on a form belongs to another entry or another person.
@@ -366,7 +371,8 @@ class Resolver:
                 or re.search(r"experience|month|hours", q):
             return False, None
         over = yes_no(self.p["work"].get("over_18"))
-        if re.search(r"\b(under|younger|if|not)\b", q) or not (ask := main_question(f.label)) or not YES_NO.search(ask):
+        if re.search(r"\b(under|younger|if|not|between|when|only)\b", q) or not (ask := main_question(f.label)) \
+                or not re.search(r"\b(are|will) you\b", ask):
             return True, None
         # Someone who is 17 today may be 18 by the start date, or may have a work permit.
         if over is False and re.search(r"\bwill\b|\bby\b|start|20\d\d|permit|18 .*\bor (?!older|over|above)", ask):
@@ -375,6 +381,8 @@ class Resolver:
 
     def _self_id(self, q: str, f: Field):
         mine, short = self.p["self_id"], len(q.split()) <= 16
+        if not f.options:  # an open box needs a plain label: "Race", not "Race you have run"
+            short = len(q.split()) <= (6 if "pronoun" in q else 3)
         if not short or re.search(r"\bnot\b|\btrans\w*|orientation|lgbt|assigned at birth|high school", q):
             return False, None
         if re.search(r"pronouns?\b", q):
@@ -420,14 +428,16 @@ class Resolver:
         in_us = self._countries() == US_NAMES
         what = r"^(please (provide|enter|list|confirm) |what is )?(your )?"
 
-        if has(what + r"((full |complete )?legal name|full legal name)\b(?! (first|last))") and not has(r"\b(first|last|agree)\b"):
-            return who.get("legal_name") or (None if has(r"\bid\b|appears|passport|middle") else full)
+        if named := re.search(what + r"(full |complete )?legal name(?P<on_id> (as|on|with|including) .*)?$", q):
+            return who.get("legal_name") or (None if named["on_id"] else full)
         lives = r"(currently |presently )?(reside|live|located|based|living|residing)"
-        if len(q.split()) <= 16 and not has(r"permanent|citizen|nationality|authori|college|university|school|company|\bwill\b|during|includ(?!e your)|\bany\b|\bwork\b|\bjob\b|\brole\b|following"):
-            if has(rf"^(please )?(select|provide|which|what|in (which|what)|where)\b.*\bcountry\b.*{lives}") and not has(r"\bstate|city") \
-                    or has(r"^(current )?country( of residence)?$"):
+        if len(q.split()) <= 16 and not has(r"permanent|citizen|nationality|authori|college|university|school|company|\bwill\b|"
+                                            r"during|includ(?!e your)|\b(any|work|job|role)\b|following"):
+            if has(rf"^(please )?(select|provide|which|what|in (which|what)|where)\b.*\bcountry\b.*{lives}") \
+                    and not has(r"\bstate|city") or has(r"^(current )?country( of residence)?$"):
                 return self._country(who)
-            if has(rf"\b(state|state or province|state/province|state/region)\b.*{lives}") and not has(r"city|country"):
+            if has(rf"\b(state|state or province|state/province|state/region)\b.*{lives}") \
+                    and not has(r"city|country|^where|\bstate of (?!residenc[ey])"):
                 return state + [f"US {s}" for s in state] if in_us else None
             if has(rf"\bcity\b.*\bstate\b.*{lives}|{lives}.*\bcity\b.*\bstate\b") and not has(r"zip|country"):
                 return f"{city}, {state[0]}" if city and state and (in_us or not has(r"\bin the u\.?s\b")) else None
@@ -504,6 +514,8 @@ class Resolver:
                 and not has(r"\bdate|\byear|\bwhen\b|\bgpa\b|field|major|discipline|graduat|completion|school|required"):
             if not f.options:
                 return edu.get("degree") if short or has(r"^what (degree|level)") else None
+            if not mine:
+                return edu.get("degree")
             hits = [o for o in f.options if levels(o) == {mine}
                     and not re.search(r"received|completed|obtained|earned|conferred|graduated", plain(o))]
             # "Bachelor's degree" beside "Pursuing a bachelor's degree" means a finished one.
@@ -513,7 +525,7 @@ class Resolver:
             return None
 
         school = r"(school|university|college|college/university|university/college|university or college|college or university)"
-        if (short and has(rf"^(current )?{school}( name)?$|^(which|what) {school}\b")) \
+        if (short and has(rf"^(current )?{school}( name)?$|^(which|what) {school}$")) \
                 or has(rf"^what is (the name of )?your (current )?{school}$") \
                 or has(rf"^(which|what) {school} (are|do|did) you (currently |presently )?(attend|attending|studying at|enrolled (in|at))$") \
                 or has(rf"\bselect the {school} you (are )?currently attend(ing)?\b"):
@@ -535,6 +547,8 @@ class Resolver:
             number = scale = None
         if has(r"(gpa|grading|grade) scale"):
             return [f"{scale:.1f}", f"{scale:.1f} scale", f"{scale:g}"] if scale and f.options else None
+        if has(r"course|expect|goal|target|highest|lowest|predict|weighted|\blast\b|\bfirst\b"):
+            return None
         if has(r"(?<!not )\b(major|technical|semester|term|minimum|at least|above|explain|why|rank)\b|gpa and|and gpa|gpa scale") \
                 and not has(r"not major"):
             return None
@@ -555,10 +569,12 @@ class Resolver:
 
     def _gpa_above(self, ask: str):
         edu = self.p["education"]
-        floor = re.search(r"(?:at least|minimum(?: gpa)?(?: of)?|of) (?:an? )?(\d\.\d+)\b|(\d\.\d+) (?:or|and) (?:above|higher|greater|better)"
-                          r"|(\d\.\d+)\+", ask)
-        if not floor or edu.get("gpa_scale") not in (4, "4", "4.0") or re.search(r"\bmajor\b|\band (?!above|higher|greater)|\bor (?!above|"
-                                                                               r"higher|greater|better)|\bnot\b|below|less", ask):
+        more = "(?:above|higher|greater|better)"
+        floor = re.search(r"(?:at least|minimum(?: gpa)?(?: of)?|of) (?:an? )?(\d\.\d+)\b"
+                          rf"|(\d\.\d+) (?:or|and) {more}|(\d\.\d+)\+", ask)
+        if not floor or edu.get("gpa_scale") not in (4, "4", "4.0") \
+                or re.search(rf"\b(?:major|not|below|less|(?:and|or) (?!{more}))\b", ask) \
+                or set(re.findall(r"\d\.\d+", ask)) - {"4.0", *floor.groups()}:
             return None
         try:
             return float(edu.get("gpa")) >= float(next(filter(None, floor.groups())))
@@ -567,11 +583,12 @@ class Resolver:
 
     def _enrolled(self, ask: str, named: set[str], mine: str | None):
         """"Are you a student (at this level) (graduating in this window)". Any further condition is yours to judge."""
-        window = re.search(r"\b(?:with (?:an? )?(?:anticipated|expected) graduation(?: date)?|graduating|graduation date)\b (?:of |in |is )*(.*)", ask)
+        window = re.search(r"\b(?:with (?:an? )?(?:anticipated|expected) graduation(?: date)?|graduating|graduation date)\b "
+                           r"(?:of |in |is )*(.*)", ask)
         in_time = None
         if window:
             when, months = self._graduates(), span(window[1])
-            if not when or not months or not months[2] <= when <= months[3] and months[0] > months[1]:
+            if not when or not months:
                 return None
             in_time = True if months[0] <= when <= months[1] else False if not months[2] <= when <= months[3] else None
             ask = ask[:window.start()].strip()
@@ -599,11 +616,12 @@ class Resolver:
         for part, pattern in (("graduation", r"^end( date)? "), ("start", r"^start( date)? ")):
             for piece in ("month", "year"):
                 if has(pattern + piece + "$"):
-                    return edu.get(f"{part}_{piece}")
+                    value = edu.get(f"{part}_{piece}")
+                    return MONTH_NAMES[_month(value) - 1] if piece == "month" and _month(value) else value
         if not has(r"^(expected|anticipated) graduation$|\bgraduation (date|month|year|term|timeline|semester|season)\b|"
                    r"\b(when|date|month|year|term)\b.*\b(graduate|graduating|graduation)\b") \
                 or has(r"\b(after|before|prior|since|upon|until|following|post|start|starting|begin|available|relocate|plans?|full-time|how|"
-                       r"why|gpa|degree and|major)\b") or main_question(f.label) is None:
+                       r"why|ceremony|requirements?|change|honors|gpa|degree and|major)\b") or main_question(f.label) is None:
             return None
         when = self._graduates()
         if f.options:
@@ -616,13 +634,13 @@ class Resolver:
         wants_month, wants_year = has(r"\bmonth\b"), has(r"\byear\b")
         if wants_month != wants_year and not has(r"\bdate\b"):
             return edu.get("graduation_month" if wants_month else "graduation_year")
-        return edu.get("graduation")
+        return edu.get("graduation") or (f"{MONTH_NAMES[(when - 1) % 12]} {(when - 1) // 12}" if when else None)
 
     # -- everything else ------------------------------------------------------
     def _logistics(self, q: str, f: Field):
         has = lambda pattern: re.search(pattern, q) is not None
-        about = r"(us|this|the|our|role|job|position|opportunity|internship|opening|program|posting)"
-        if has(r"^(how|where) did you (first )?hear\b") \
+        about = r"(us|(this|the|our)( [\w/-]+)? (role|job|position|opportunity|internship|opening|program|posting|company))"
+        if has(r"^(how|where) did you (first |initially |originally )?hear (about|of)\b") \
                 or has(rf"^how did you (first )?(find|learn|discover)( out)?( about| of)? ({about}|{re.escape(norm(self.company))})\b"):
             return self._heard(f)
         ask = main_question(f.label)
@@ -635,8 +653,9 @@ class Resolver:
                 r"^(is (this|that) a requirement you can meet|(can|are) you (able to )?meet (this|that) requirement|"
                 r"are you (comfortable|ok|okay) with this( requirement| expectation)?)$", ask)):
             return self._on_site(ask, q)
-        if not re.search(r"\bend\b|latest", q) and re.search(r"earliest (available |possible )?start|available start date|^start date availability|when can you start|"
-                     r"(when|what date).*\byou (be )?(available|able) to (start|begin)( work(ing)?)?$", ask):
+        if not re.search(r"\bend\b|latest", q) and re.search(
+                r"earliest (available |possible )?start|available start date|^start date availability|when can you start( work\w*)?$|"
+                r"(when|what date).*\byou (be )?(available|able) to (start|begin)( work(ing)?)?$", ask):
             return self._start(q, f)
         if self.past and (m := re.search(r"^(?:have|were|did|are) you (?:(?:previously|currently|ever|been) )*(?:employed|worked|work) "
                                          r"(?:(?:by|at|for|with|here) ?)+(.*)$", ask)):
@@ -659,33 +678,37 @@ class Resolver:
                 return own[0]
         return choose(f.options, other)
 
+    def _maybe_abroad(self) -> bool:
+        return is_us(self.location) is not True and (NON_US.search(self.location or "") is not None
+                                                     or is_us(self.location) is False)
+
     def _relocate(self, ask: str, f: Field):
         go = yes_no(self.p["availability"].get("relocate"))
-        if not re.search(r"\b(willing|open|able|willingness)\b", ask) or OPEN_QUESTION.search(ask) or is_us(self.location) is False \
-                or NON_US.search(ask) or re.search(
-                    r"\b(not|unable|without|assist\w*|expenses?|stipend|cost|immediately|abroad|international\w*|full-time position|after|"
-                    r"on your own|self|hours|travel)\b", re.sub(r"\bif (you are |youre |you're )?not\b[^,)]*", "", ask)) \
+        asked = re.sub(r"\bif (you are |youre |you're )?not\b[^,)]*", "", ask)
+        if not re.search(r"\b(willing|open|able|willingness)\b", ask) or OPEN_QUESTION.search(ask) or self._maybe_abroad() \
+                or NON_US.search(ask) or NON_US_CITY.search(ask) or re.search(
+                    r"\b(not|unable|without|assist\w*|expenses?|stipend|cost|immediately|abroad|international\w*|"
+                    r"full-time position|after|on your own|self|hours|travel)\b", asked) \
                 or re.search(r"\band\b(?! able)", re.sub(r"and/or", "or", ask)):
             return None
-        if go:
-            # Where "not applicable" is offered, a local person should say that instead.
-            return None if re.search(r"\bif\b", ask) and any(SKIP.search(norm(o)) for o in f.options) else True
-        # "No" would also deny living nearby already, so the job must be in another state for certain.
+        # Is the job in another state for certain? If not, you may live near enough already.
         states = re.findall(rf",\s*({'|'.join(US_STATES)})\b", self.location)
-        if go is None or not states or self.p["identity"].get("state_code") in (None, "", *states) \
-                or re.search(r"\b(or|if|local|commut\w*)\b", ask):
-            return None
-        return False
+        far = bool(states) and self.p["identity"].get("state_code") not in (None, "", *states)
+        if go:  # "I already live there" may be the better choice
+            return True if far or not any(re.search(r"not applicable|^n/?a$|already|\blive\b|reside|local", norm(o))
+                                          for o in f.options) else None
+        return False if go is False and far and not re.search(r"\b(or|if|local|commut\w*)\b", ask) else None
 
     def _on_site(self, ask: str, q: str):
         work = self.p["availability"]
         # Being there every day needs both: fine with an office, and free to move to it.
-        ready = yes_no(work.get("in_person")) and yes_no(work.get("relocate")) and is_us(self.location) is not False
+        ready = yes_no(work.get("in_person")) and yes_no(work.get("relocate")) and not self._maybe_abroad()
         plainly = re.search(r"\b(willing|able|comfortable|open|available|requirement)\b", ask) and not OPEN_QUESTION.search(ask)
         text = re.sub(r"willing and able", "willing", ask) if "requirement" not in ask and " with this" not in ask \
             else re.sub(r"\band\b|full-time|\bnot\b", "", q)
-        extra = re.search(r"\b(not|unable|if|commut\w*|weeks?(?<!per week)(?<!a week)(?<!each week)|weekend\w*|travel\w*|months?|dates?|duration|summer|fall|winter|spring|"
-                          r"20\d\d|full-time|hours?|commit|stipend|assistance|and)\b", text)
+        extra = re.search(r"\b(not|unable|if|commut\w*|weeks?(?<!per week)(?<!a week)(?<!each week)|weekend\w*|travel\w*|"
+                          r"client|notice|months?|dates?|duration|summer|fall|winter|spring|20\d\d|"
+                          r"full-time|hours?|commit|stipend|assistance|and)\b", text)
         return True if ready and plainly and not extra else None
 
     def _start(self, q: str, f: Field):
@@ -753,12 +776,12 @@ class Resolver:
         if not named and is_us(self.location) is not True:
             return None
         ask = main_question(f.label) or ""
-        if re.search(r"clearance|\blost\b|relinquish|renounce|previous(ly)?\b|spouse|parent|denied|revoked|convict|\bdual\b|"
+        if "clearance" in ask or re.search(r"\blost\b|relinquish|renounce|previous(ly)?\b|spouse|parent|denied|revoked|convict|\bdual\b|"
                      r"prohibited|license|non-us|foreign national", f.label, re.I):
             return None
         if re.fullmatch(r"u\.?s\.? work authorization", norm(f.label)):
             ask = "do you have u.s. work authorization"
-        base = self._eligible(ask) if YES_NO.search(ask) and not OPEN_QUESTION.search(ask) else None
+        base = self._eligible(ask) if PRESENT.search(ask) and not OPEN_QUESTION.search(ask) else None
         if not f.options:
             if base and re.search(r"if (yes|so)|please (explain|specify|describe)", f.label, re.I):
                 return None
@@ -774,8 +797,9 @@ class Resolver:
         if has(r"\b(not|unable|cannot|can't|unauthori[sz]ed|lack|under 18|minor|unless)\b") and bare == ask:
             return None
         # "Authorized to work and able to be in Houston?" asks two things.
-        if has(r"^if (?!hired|offered|selected)") or re.search(
-                r"\band\b(?!/or)", re.sub(r"(now|identity|commence|obtain|begin|onboard|legally|legal|1|e-?2) and\b", "", ask)):
+        if has(r"^if (?!hired|offered|selected)|^(have|has|had|did|were|was|is|does)\b|\bever (been|had|needed|worked)\b|"
+               r"conference|(last|previous|prior|former|current) (job|employer|role)") or re.search(
+                r"\band\b(?! ?/ ?or)", re.sub(r"(now|live|identity|commence|obtain|begin|onboard|legally|legal|1|e-?2) and\b", "", ask)):
             return None
         if has(r"\bcpt\b|\bopt\b") and not has(r"sponsor|immigration"):
             return False if citizen or green else None
@@ -798,12 +822,19 @@ class Resolver:
             if today:
                 return None if now is False and has(r"\bopt\b|\bcpt\b|\bf-?1\b") else now
             return True if now else None
-        if has(r"\bu\.?s\.? persons?\b|refugee|asylee|protected individual"):
+        if has(r"\bu\.?s\.? persons?\b|protected individual") or has(r"citizen.*(refugee|asylee)"):
             return person
+        if has(r"refugee|asylee"):
+            return False if citizen or green else None
         if has(r"citizen|permanent resident|green ?card"):
             if has(r"\bproof|verif"):
-                return True if authorized else None
-            if has(r"resid(e|ing)\b|country of|other than|based in|located|since|become|became|obtain") or not has(r"\bare you\b"):
+                return (True if authorized else None) if has(r"\bor\b") else citizen
+            # Only the plain question. "A natural born citizen" or "a citizen living in the US" is another one.
+            asked = re.search(r"\bare you (.*)", ask)
+            rest = re.sub(r"\b[iea]\.?[eg]\b|\bu\.?s\b|\bunited states( of america)?\b", "US", asked[1]) if asked else ""
+            if "US" not in rest or set(rest.split()) - set(
+                    "US a an the of or and/or either currently current citizen citizens american national nationals lawful "
+                    "lawfully legal permanent resident residents green card greencard holder holders".split()):
                 return None
             if has(r"permanent resident|green ?card"):
                 either = has(r"citizen")
@@ -814,12 +845,15 @@ class Resolver:
         # "Do you require work authorization?" could mean two opposite things.
         if has(r"requir|\bneed\b|extension|based on"):
             return None
-        if not has(r"authori[sz]|eligib|right to work|permitted"):
+        if not has(r"(authori[sz]ed|eligible|permitted|entitled|right|authori[sz]ation|eligibility|authority)\b.* (work|employment)\b|"
+                   r"\bwork authori[sz]ation|work authori[sz]ed") \
+                or has(r"overtime|children|weekend|night|shift|restrictions? on|temporary|expire|only|through|\bafter\b|\bwhen\b|remote"):
             return None
         if authorized is False:
             return None if has(r"\bor\b|proof|provide") else False
         # A student or visa holder may work here, but not for anyone, forever, or full time without limits.
-        if sponsor is not False and has(r"\b(any|all)\b.*employer|restrict|limit|permanent|indefinite|full[- ]time|(long|on)[- ](term|going)|future|any (us|company)"):
+        if sponsor is not False and has(r"\b(any|all)\b.*employer|any (us|company)|restrict|limit|permanent|indefinite|"
+                                        r"full[- ]time|(long|on)[- ](term|going)|immediately|future"):
             return None
         return None if has(r"current employer|present employer|citizenship") else authorized
 
@@ -863,13 +897,20 @@ class Resolver:
         if has(r"\bh-?1b|\bh-?4\b|\bf-?1\b|\bopt\b|\bcpt\b|\btn\b|\bj-?1\b|student visa|alien authori|temporary visa"):
             status.append(False if citizen or green else None)
         if status:
-            facts.append(True if True in status else None if None in status else False)
+            one = True if True in status else None if None in status else False
+            if has(r"\b(not|non)\b[^.,;]*(citizen|resident|national)"):
+                one = None if one is None else not one
+            elif has(r"\b(other|another|foreign|dual)\b"):  # "citizen of another country"
+                one = None
+            facts.append(one)
 
         if has(r"not located in the u"):
             facts.append(self._countries() != US_NAMES if self._countries() else None)
-        later, today = has(r"future|at any point|will require|will need"), has(r"\bnow\b|current|at this time")
+        later, today = has(r"future|at any point|\bnever\b|will require|will need"), has(r"\bnow\b|current|at this time")
         no_need = r"(\b(not|never|no|without)\b|n't)[^.,;]*\b(requir\w*|need\w*|sponsor\w*)"
-        if has(no_need):
+        if has(no_need + r"[^.;]*\bbut\b.*\b(will|would|may|might|future)\b"):  # "not now, but later"
+            facts.append(False if sponsor is False else None if now is None else not now)
+        elif has(no_need):
             facts.append(None if sponsor is None else True if sponsor is False else False if later or now else None)
         elif has(r"requir|\bneed|sponsor") and has(r"sponsor|support|visa|assist"):
             if sponsor is None or sponsor is False:
