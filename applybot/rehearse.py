@@ -162,7 +162,7 @@ def sample(answer: dict):
     if answer["options"] or answer.get("offers"):
         return (answer["options"] or answer["offers"])[0]
     if answer["kind"] == "number":
-        return "3"
+        return "2025" if re.search(r"\byear\b(?!s)", label, re.I) else "3"
     if answer["kind"] == "date":
         return "2027-06-01"
     if answer["kind"] == "combobox":  # a search box, for schools or places

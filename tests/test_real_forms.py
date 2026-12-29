@@ -401,6 +401,9 @@ def test_a_question_asked_under_its_label_is_not_guessed(try_form):
     ("Applications from automated application services will be automatically rejected.", "yours"),
     ("We do not accept applications submitted by bots.", "yours"),
     ("You will apply automation to our internal applications.", "ready"),
+    ("Please do not use automated tools to apply.", "yours"),
+    ("Projects might include a planning application, or automation that removes a manual review step.", "ready"),
+    ("You will test applications using automated tools, and never accept a flaky test.", "ready"),
     ("Applications are not accepted by email.", "ready"),
 ])
 def test_an_employer_that_refuses_automated_applications_is_left_to_you(try_form, words, status):

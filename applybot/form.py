@@ -23,10 +23,14 @@ DONE_URL = re.compile(r"/confirmation|/thanks\b", re.I)
 DONE_BOX = ".ashby-application-form-success-container:visible"  # employers can reword the message inside
 CLOSED = re.compile(r"job you are looking for is no longer open|^\s*job not found", re.I | re.M)
 BLANK = (None, "", [])
-BY_MACHINE = re.compile(r"\b(automated|automation|bots?|auto-?(apply|applied|submit\w*|generated)|scripts?)\b", re.I)
-APPLYING = re.compile(r"\b(appl(y|ying|ications?|icants?)|submissions?|submit\w*)\b", re.I)
-UNWELCOME = re.compile(r"reject|disqualif|prohibit|\bnot\b.{0,25}(accept|consider|permit|allow|review|tolerat)|\bban|"
-                       r"do not use|please (don't|do not)|won't|remov|discard", re.I)
+# "Applications sent by bots will be rejected", and not "build automation for our internal applications".
+BY_MACHINE = re.compile(r"\bautomated (job )?(application|submission|apply)|\bauto-?(apply|applied|submit)|"
+                        r"\b(applications?|applicants?|applied|apply|submissions?|submitted)\b.{0,60}\b(by|from|via|through|using|with|including)\b"
+                        r".{0,60}\b(bots?|automated (tools?|services?|means|systems?|software)|automation (tools?|services?|software)|scripts?)\b"
+                        r"|\b(bots?|automated \w+|scripts?)\b.{0,20}\bto (apply|submit)\b", re.I)
+SOFTWARE = re.compile(r"\b(test|build|develop|design|deploy|maintain|support|writ|monitor|creat)\w*\b.{0,30}\bapplications?\b", re.I)
+UNWELCOME = re.compile(r"\breject|disqualif|prohibit|\b(not|never)\b.{0,25}(accept|consider|permit|allow|review|tolerat)|"
+                       r"do not use|please (don't|do not)", re.I)
 CODE_TEXT = re.compile(r"(security|verification) code|complete the re?captcha", re.I)
 REFUSED = (".ashby-application-form-failure-container:visible, "
            ".ashby-application-form-blocked-application-container:visible")
@@ -446,7 +450,7 @@ def _same_phone(shown: str, value: str) -> bool:
 def forbids(page) -> str:
     """The sentence in which an employer says no to automated applications, or ""."""
     for s in _sentences(page.locator("body").inner_text()):
-        if BY_MACHINE.search(s) and APPLYING.search(s) and UNWELCOME.search(s):
+        if BY_MACHINE.search(s) and UNWELCOME.search(s) and not SOFTWARE.search(s):
             return s
     return ""
 
