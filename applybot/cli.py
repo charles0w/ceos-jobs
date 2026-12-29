@@ -132,7 +132,12 @@ def _init(source: Path | None) -> None:
             pass
         from .ask import interview
         print(f"This sets up {config.home()}, a private folder on this computer.")
-        if input("Answer a few questions now to fill in your profile? [Y/n] ").strip().lower() in ("", "y", "yes"):
+        try:
+            wanted = input("Answer a few questions now to fill in your profile? [Y/n] ").strip().lower() in ("", "y", "yes")
+        except EOFError:  # nobody is there. Windows calls even its empty device a terminal
+            wanted = False
+            print()
+        if wanted:
             profile = interview(input, print)
     made = config.init(source, profile)
     print(f"{config.home()}: " + (f"created {', '.join(made)}" if made else "already set up, nothing changed"))

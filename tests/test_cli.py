@@ -584,3 +584,10 @@ def test_the_examples_in_the_answers_file_work_as_they_are(cfg):
     path.write_text(path.read_text(encoding="utf-8").replace('# - match: "relat', '- match: "relat', 1).replace('#   answer: "No"', '  answer: "No"', 1),
                     encoding="utf-8")
     assert [a["answer"] for a in config.load().answers] == ["No"]
+
+
+def test_init_without_anyone_to_answer_still_makes_the_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPLYBOT_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda *_: (_ for _ in ()).throw(EOFError))
+    assert cli.main(["init"]) == 0 and (tmp_path / "home/profile.yaml").is_file()
