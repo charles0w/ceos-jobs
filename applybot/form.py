@@ -1,7 +1,10 @@
 """Read, fill and submit an application form in a real browser page."""
 from __future__ import annotations
 
+import json
 import re
+import time
+from datetime import date, datetime
 from pathlib import Path
 
 from .answers import Field, norm
@@ -12,7 +15,16 @@ SUBMIT = re.compile(r"^\s*submit( application| your application)?\s*$", re.I)
 DONE_TEXT = re.compile(r"thank(s| you) for (applying|your (application|interest))|application (was |has been )?"
                        r"(successfully )?(submitted|received)|successfully submitted|we('ve| have) received your application", re.I)
 DONE_URL = re.compile(r"/confirmation|/thanks\b", re.I)
-CODE_TEXT = re.compile(r"(security|verification) code", re.I)
+DONE_BOX = ".ashby-application-form-success-container:visible"  # employers can reword the message inside
+BLANK = (None, "", [])
+CODE_TEXT = re.compile(r"(security|verification) code|complete the re?captcha", re.I)
+REFUSED = (".ashby-application-form-failure-container:visible, "
+           ".ashby-application-form-blocked-application-container:visible")
+REFUSED_TEXT = re.compile(r"we (couldn't|could not) submit your application[^\n]*|please try again when they're finished", re.I)
+FLAGGED = ('[aria-invalid="true"]:visible, .helper-text--error:visible, [class*="validationError"]:visible,'
+           ' [class*="errorsContainer"]:visible')
+# Ashby stores each answer as it is typed, and Greenhouse uploads the résumé at once.
+SAVES = re.compile(r"ApiSetFormValue|ApiCreateFileUpload|ApiAddManyFiles|ApiSubmitCandidate|amazonaws\.com|upload", re.I)
 CHALLENGE = ('iframe[src*="recaptcha"][src*="bframe"], iframe[src*="hcaptcha"][src*="challenge"],'
              ' iframe[title*="challenge" i]')
 
@@ -26,75 +38,195 @@ class FormError(Exception):
     """The form could not be read or filled exactly as planned. Nothing was submitted."""
 
 
+class Saves:
+    """Watches the page store answers while the form is being filled. Create before the page opens."""
+
+    def __init__(self, page):
+        self.attached: set[str] = set()  # file questions done; Greenhouse removes the control afterwards
+        self.page, self.started, self.finished, self.lost = page, 0, [], 0
+        self.last = 0.0
+        page.on("request", lambda r: self._note(r, "started"))
+        page.on("requestfinished", lambda r: self._note(r, "finished"))
+        page.on("requestfailed", lambda r: self._note(r, "lost"))
+
+    def _note(self, r, what: str) -> None:
+        if r.method in ("GET", "HEAD", "OPTIONS") or not SAVES.search(r.url):
+            return
+        self.last = time.monotonic()
+        if what == "finished":
+            self.finished.append(r)
+        else:
+            setattr(self, what, getattr(self, what) + 1)
+
+    def settle(self, timeout: float = 30) -> None:
+        """Wait until everything typed so far is stored. Raises when the site did not take something."""
+        if not self.started:
+            return
+        end = time.monotonic() + timeout
+        # Pages wait half a second after the last key before they save.
+        while self.started > len(self.finished) + self.lost or time.monotonic() - self.last < 0.9:
+            if time.monotonic() > end:
+                raise FormError("the site is still saving your answers")
+            self.page.wait_for_timeout(100)
+        done, lost = self.finished, self.lost
+        self.started, self.finished, self.lost = 0, [], 0
+        if lost or any(self._refused(r) for r in done):
+            raise FormError("the site could not save one of the answers")
+
+    @staticmethod
+    def _refused(request) -> bool:
+        response = request.response()
+        if response is None or response.status >= 400:
+            return True
+        if "graphql" not in request.url:
+            return False
+        try:
+            return bool(json.loads(response.body()).get("errors"))
+        except Exception:
+            return False  # the page moved on and the body is gone; the status said it was fine
+
+
 def read(page) -> list[Field]:
     """Every question on the page, with the choices each dropdown offers."""
     fields = []
     for raw in page.evaluate(SCAN):
         f = Field(**raw)
         if f.kind == "combobox":
-            f.options = _peek(page, f)
+            f.options = _choices(page, f)
+            if f.options and _is_multi(page, f):
+                f.kind = "checkboxes"  # a dropdown that takes several answers
         fields.append(f)
     return fields
 
 
-def _peek(page, f: Field) -> list[str]:
-    """Open a dropdown, note its choices, close it. Empty means it is a type-to-search box."""
+def _choices(page, f: Field) -> list[str]:
+    """What a dropdown offers, looked up once per control while the page is open."""
     box = page.locator(f.selector)
+    known = box.get_attribute("data-applybot-choices")
+    if known is None:
+        known = json.dumps(_peek(page, box))
+        box.evaluate("(el, v) => el.setAttribute('data-applybot-choices', v)", known)
+    return json.loads(known)
+
+
+def _is_multi(page, f: Field) -> bool:
+    return page.locator(f.selector).evaluate("el => el.matches('input') && !!el.closest('.select__value-container--is-multi')")
+
+
+def _open(page, box, timeout: int) -> bool:
+    """Show a dropdown's choices. Ashby's lists open from the arrow button, not from the box."""
+    options = page.locator(OPTION).first
     box.scroll_into_view_if_needed()
     box.click()
+    arrow = box.locator("xpath=following-sibling::button")
+    if arrow.count() == 1 and not page.locator(OPTION).count():
+        arrow.click()
     try:
-        page.locator(OPTION).first.wait_for(timeout=600)
-        options = [re.sub(r"\s+", " ", t).strip() for t in page.locator(OPTION).all_inner_texts()]
+        options.wait_for(timeout=timeout)
+        return True
     except Exception:
-        options = []
+        return False
+
+
+def _peek(page, box) -> list[str]:
+    """Open a dropdown, note its choices, close it. Empty means it is a type-to-search box."""
+    options = []
+    if _open(page, box, 600):
+        options = [re.sub(r"\s+", " ", t).strip() for t in page.locator(OPTION).all_inner_texts()]
     page.keyboard.press("Escape")
     page.wait_for_timeout(60)
     # Very long lists (schools, countries) load a page at a time, so what we saw is not the full set.
     return options if len(options) < 60 else []
 
 
-def fill(page, fields: list[Field], answers: list[dict], resume: Path | None) -> list[str]:
+def fill(page, fields: list[Field], answers: list[dict], resume: Path | None, saves: Saves) -> list[str]:
     """Put the planned answers in, and return a note for each one the page did not take.
 
     `resume=None` leaves files alone (used for the preview)."""
     trouble: dict[str, str] = {}
-    plan = {a["key"]: a for a in answers}
+    plan = {a["key"]: a.get("value") for a in answers}
+    has = lambda f: f.kind != "file" and plan.get(f.key) not in BLANK
     # Files first: some forms read the résumé and overwrite other boxes with what they found.
-    for f in sorted(fields, key=lambda f: f.kind != "file"):
-        answer = plan.get(f.key)
-        value = answer["value"] if answer else None
-        if f.kind == "file":
-            if value and resume:
-                page.locator(f.selector).set_input_files(str(resume))
-                page.get_by_text(resume.name).first.wait_for(timeout=30000)
-                page.wait_for_timeout(1500)
-            continue
-        if value in (None, "", []) or _holds(page, f, value):
+    for f in fields:
+        if f.kind == "file" and plan.get(f.key) and resume and f.key not in saves.attached:
+            _attach(page, f, resume)
+            saves.attached.add(f.key)
+    for f in fields:
+        if not has(f) or _holds(page, f, plan[f.key]):
             continue
         try:
-            _put(page, f, value)
+            _put(page, f, plan[f.key])
         except FormError as err:
             trouble[f.key] = str(err)
         except Exception as err:
             trouble[f.key] = f"could not fill {f.label!r}: {str(err).splitlines()[0]}"
+    # Leaving a box makes Ashby save it. If pressing submit is what leaves it, the press is ignored.
+    page.evaluate("document.activeElement && document.activeElement.blur()")
     page.wait_for_timeout(300)
+    try:
+        saves.settle()
+    except FormError as err:
+        trouble["saving"] = str(err)
     for f in fields:
-        value = (plan.get(f.key) or {}).get("value")
-        if f.kind != "file" and value not in (None, "", []) and f.key not in trouble and not _holds(page, f, value):
-            trouble[f.key] = f"{f.label!r} did not keep the answer {value!r}"
+        if has(f) and f.key not in trouble:
+            if not _holds(page, f, plan[f.key]):
+                trouble[f.key] = f"{f.label!r} did not keep the answer {plan[f.key]!r}"
+            elif complaint := _complaint(page, f):
+                trouble[f.key] = f"{f.label!r}: {complaint}"
+        elif f.kind != "file" and f.key in plan and not has(f) and (extra := _shown(page, f)):
+            trouble[f.key] = f"the site itself put {extra!r} in {f.label!r}, which you left blank"
     return list(trouble.values())
+
+
+def _attach(page, f: Field, resume: Path) -> None:
+    page.locator(f.selector).set_input_files(str(resume))
+    shown = page.get_by_text(resume.name).first
+    try:
+        shown.wait_for(timeout=30000)
+    except Exception:
+        raise FormError(f"the site did not take {resume.name}") from None
+    page.wait_for_timeout(1500)
+
+
+def _complaint(page, f: Field) -> str:
+    """The message a site puts under an answer it does not like, for example a link that is not a link."""
+    return page.locator(f.selector).evaluate("""el => {
+        const box = el.closest('[data-field-path],.field-wrapper,.field') || el;
+        const bad = [...box.querySelectorAll('[class*=validationError],.helper-text--error')].find(e => e.offsetHeight && e.textContent.trim());
+        return bad ? bad.textContent.trim() : '' }""")
+
+
+def as_date(text: str) -> date | None:
+    """A full calendar date, or None. "May 2028" is not one, and we never make up the day."""
+    for style in ("%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(str(text).strip(), style).date()
+        except ValueError:
+            pass
+    return None
 
 
 def _put(page, f: Field, value) -> None:
     box = page.locator(f.selector)
-    if f.kind in ("text", "textarea", "date"):
+    if f.kind in ("text", "textarea"):
         box.fill(value)
+    elif f.kind == "date":
+        day = as_date(value)
+        if day is None:
+            raise FormError(f"{f.label!r} needs a full date like 2028-05-31, not {value!r}")
+        box.fill(day.isoformat() if box.get_attribute("type") == "date" else f"{day:%m/%d/%Y}")
+        if box.get_attribute("type") != "date":
+            page.keyboard.press("Escape")  # close the calendar, which would cover the next question
     elif f.kind == "select":
         box.select_option(label=value)
     elif f.kind == "checkbox":
         box.check(force=True)
     elif f.kind == "buttons":
         box.get_by_role("button", name=re.compile(rf"^\s*{re.escape(value)}\s*$", re.I)).click()
+    elif f.kind == "checkboxes" and _is_multi(page, f):
+        for one in value:
+            if one not in _shown(page, f):
+                _pick(page, f, box, one)
     elif f.kind in ("radio", "checkboxes"):
         for one in value if isinstance(value, list) else [value]:
             index = f.options.index(one)
@@ -104,62 +236,86 @@ def _put(page, f: Field, value) -> None:
 
 
 def _pick(page, f: Field, box, value: str) -> None:
-    box.scroll_into_view_if_needed()
-    box.click()
-    if not f.options or len(f.options) > 8:
-        box.press_sequentially(value.split(",")[0], delay=25)
-    options = page.locator(OPTION)
-    try:
-        options.first.wait_for(timeout=6000)
-    except Exception:
-        raise FormError(f"no choices appeared for {f.label!r}") from None
-    for _ in range(12):  # search boxes keep refining for a moment
-        texts = options.all_inner_texts()
-        exact = [i for i, t in enumerate(texts) if loose(t) == loose(value)]
-        # "Berkeley, California" may be offered as "Berkeley, California, United States".
-        starts = [i for i, t in enumerate(texts) if loose(t).startswith(loose(value))]
-        # "United States" should find "United States +1", not "United States Minor Outlying Islands".
-        hit = exact or ([] if f.options else sorted(starts, key=lambda i: len(texts[i])))
-        if hit:
-            options.nth(hit[0]).click()
-            box.evaluate("(el, t) => el.setAttribute('data-applybot-picked', t)", texts[hit[0]])
-            return
-        page.wait_for_timeout(250)
+    # Search boxes know places and schools by their first words better than by the whole answer.
+    searches = [None] if f.options else list(dict.fromkeys([value.split(",")[0], value]))
+    found = False
+    for typed in searches:
+        if typed is None:
+            found = _open(page, box, 6000)
+        else:
+            box.scroll_into_view_if_needed()
+            box.click()
+            box.fill("")
+            box.press_sequentially(typed, delay=25)
+        for _ in range(24):  # search boxes keep refining for a moment
+            texts = page.locator(OPTION).all_inner_texts()
+            found = found or bool(texts)
+            hit = _match(texts, value, whole=bool(f.options))
+            if hit is not None:
+                page.locator(OPTION).nth(hit).click()
+                box.evaluate("(el, t) => el.setAttribute('data-applybot-picked', t)", texts[hit])
+                return
+            page.wait_for_timeout(250)
     page.keyboard.press("Escape")
-    raise FormError(f"{value!r} is not offered for {f.label!r}")
+    raise FormError(f"{value!r} is not clearly one of the choices for {f.label!r}" if found
+                    else f"no choices appeared for {f.label!r}")
+
+
+def _match(texts: list[str], value: str, whole: bool) -> int | None:
+    """Which choice is meant, or None unless exactly one fits."""
+    plain = [loose(re.sub(r"\s*\+\d+\s*$", "", t)) for t in texts]  # "United States +1"
+    want = loose(value)
+    hits = [i for i, t in enumerate(plain) if t == want]
+    if not hits and not whole:
+        # "Berkeley, California" may be offered as "Berkeley, California, United States".
+        hits = [i for i, t in enumerate(plain) if t == want + " united states"] \
+            or [i for i, t in enumerate(plain) if t.startswith(want + " ")]
+    return hits[0] if hits and len({plain[i] for i in hits}) == 1 else None
+
+
+def _shown(page, f: Field) -> str | list[str]:
+    """Read the control back. Trust what the page shows, not what we typed. Empty when it is blank."""
+    box = page.locator(f.selector)
+    if f.kind in ("text", "textarea", "date"):
+        return box.evaluate("el => el.value ?? el.innerText").replace("\r\n", "\n").strip()
+    if f.kind == "select":
+        return box.evaluate("el => el.value && el.selectedOptions.length ? el.selectedOptions[0].textContent.trim() : ''")
+    if f.kind == "checkbox":
+        return "yes" if box.is_checked() else ""
+    if f.kind == "checkboxes" and _is_multi(page, f):
+        return box.evaluate("""el => [...el.closest('.select__control').querySelectorAll('.select__multi-value__label')]
+            .map(e => e.textContent.replace(/\\s+/g, ' ').trim())""")
+    if f.kind in ("radio", "checkboxes"):
+        boxes = box.locator(f"input[type={'radio' if f.kind == 'radio' else 'checkbox'}]")
+        return [o for i, o in enumerate(f.options) if boxes.nth(i).is_checked()]
+    if f.kind == "buttons":
+        return box.evaluate("""el => [...el.querySelectorAll('button')].filter(b =>
+            b.getAttribute('aria-pressed') === 'true' || /active|selected/i.test(b.className)).map(b => b.textContent.trim()).join(', ')""")
+    # Dropdown widgets show the choice next to the input, or inside it.
+    return box.evaluate("""el => { const c = el.closest('.select__control,[class*=control]');
+        const v = c && c.querySelector('.select__single-value,[class*=single-value],[class*=singleValue]');
+        return ((v ? v.textContent : el.value) || '').trim() }""")
 
 
 def _holds(page, f: Field, value) -> bool:
-    """Read the control back. Trust what the page shows, not what we typed."""
-    box = page.locator(f.selector)
-    if f.kind in ("text", "textarea", "date"):
-        now = box.input_value()
-        digits = re.sub(r"\D", "", value)
-        if re.fullmatch(r"[\d\s()+.-]{7,}", value):  # phone boxes reformat
-            return re.sub(r"\D", "", now).endswith(digits[-10:])
-        return now.replace("\r\n", "\n").strip() == value.replace("\r\n", "\n").strip()
-    if f.kind == "select":
-        return norm(box.locator("option:checked").inner_text()) == norm(value)
-    if f.kind == "checkbox":
-        return box.is_checked()
+    shown = _shown(page, f)
+    if f.kind == "date":
+        return as_date(value) is not None and as_date(shown) == as_date(value)
+    if f.kind in ("text", "textarea"):
+        if re.fullmatch(r"[\d\s()+.-]{7,}", value) and page.locator(f.selector).get_attribute("type") == "tel":
+            return re.sub(r"\D", "", shown).endswith(re.sub(r"\D", "", value)[-10:])  # phone boxes reformat
+        return shown == value.replace("\r\n", "\n").strip()
     if f.kind in ("radio", "checkboxes"):
-        want = set(value if isinstance(value, list) else [value])
-        boxes = box.locator(f"input[type={'radio' if f.kind == 'radio' else 'checkbox'}]")
-        return {o for i, o in enumerate(f.options) if boxes.nth(i).is_checked()} == want
-    if f.kind == "buttons":
-        return box.locator("input[type=checkbox]").first.is_checked() == (norm(value) == "yes") and bool(
-            box.evaluate("""(el, v) => [...el.querySelectorAll('button')].some(b =>
-                b.textContent.trim().toLowerCase() === v.toLowerCase() &&
-                (b.getAttribute('aria-pressed') === 'true' || /active|selected/i.test(b.className)))""", value))
-    # Dropdown widgets show the choice next to the input, or inside it.
-    shown = box.evaluate("""el => { const c = el.closest('.select__control,[class*=control]');
-        const v = c && c.querySelector('.select__single-value,[class*=single-value],[class*=singleValue]');
-        return (v ? v.textContent : el.value) || '' }""")
-    if loose(shown).startswith(loose(value)):
+        return set(shown) == set(value if isinstance(value, list) else [value])
+    if f.kind == "checkbox":
+        return shown == value
+    if f.kind in ("select", "buttons"):
+        return norm(shown) == norm(value)
+    if loose(shown) == loose(value) or (not f.options and loose(shown).startswith(loose(value) + " ")):
         return True
     # Greenhouse's country box shows only "+1" after you pick "United States +1".
-    picked = box.get_attribute("data-applybot-picked") or ""
-    return bool(shown.strip()) and loose(picked).startswith(loose(value)) and shown.strip() in picked
+    picked = page.locator(f.selector).get_attribute("data-applybot-picked") or ""
+    return bool(shown) and shown in picked and _match([picked], value, whole=bool(f.options)) == 0
 
 
 def challenged(page) -> bool:
@@ -167,24 +323,53 @@ def challenged(page) -> bool:
     return any(frames.nth(i).is_visible() for i in range(frames.count()))
 
 
-def press_submit(page, wait_ms: int = 25000) -> str:
-    """Press submit once. Returns submitted, blocked (CAPTCHA or code), rejected, or unclear."""
+def flagged(page) -> list[str]:
+    """What the site complains about right now, in its own words."""
+    out = []
+    for text in page.locator(FLAGGED).all_inner_texts():
+        text = re.sub(r"\s+", " ", text).strip()
+        if text not in out:
+            out.append(text)
+    return out
+
+
+def press_submit(page, wait_ms: int = 25000) -> tuple[str, str]:
+    """Press submit once. Returns what happened, and the site's own words where it gave any.
+
+    submitted, blocked (CAPTCHA or code), rejected (answers flagged), refused, or unclear.
+    A FormError means the button was not pressed."""
     button = page.get_by_role("button", name=SUBMIT)
     if button.count() != 1:
         raise FormError(f"expected one submit button, found {button.count()}")
+    if complaints := flagged(page):
+        raise FormError(f"the site already flags an answer: {'; '.join(filter(None, complaints)) or 'see the window'}")
+    try:
+        button.click(trial=True, timeout=10000)  # everything a click needs, without the click
+    except Exception:
+        raise FormError("the submit button cannot be pressed") from None
     # Postings often say "thank you for your interest" up front, so only new wording counts.
-    before = page.locator("body").inner_text()
-    said_done, said_code = DONE_TEXT.search(before), CODE_TEXT.search(before)
+    before, address = page.locator("body").inner_text(), page.url
     button.click()
     for _ in range(wait_ms // 500):
         page.wait_for_timeout(500)
+        try:
+            body = page.locator("body").inner_text(timeout=5000)
+        except Exception:
+            if page.is_closed():
+                raise
+            continue  # between two pages
+        # Refusals can also say "thank you for your interest", so look for them first.
+        said = REFUSED_TEXT.search(body)
+        if page.locator(REFUSED).count() or (said and not REFUSED_TEXT.search(before)):
+            words = page.locator(REFUSED).all_inner_texts() or [said[0]]
+            return "refused", re.sub(r"\s+", " ", " ".join(words)).strip()[:300]
         if challenged(page):
-            return "blocked"
-        body = page.locator("body").inner_text()
-        if DONE_URL.search(page.url) or (DONE_TEXT.search(body) and (not said_done or not button.count())):
-            return "submitted"
-        if CODE_TEXT.search(body) and not said_code:
-            return "blocked"
-        if button.count() and button.first.is_enabled() and page.locator('[aria-invalid="true"]:visible').count():
-            return "rejected"
-    return "unclear"
+            return "blocked", ""
+        if (DONE_URL.search(page.url) and page.url != address) or page.locator(DONE_BOX).count() \
+                or (DONE_TEXT.search(body) and not button.count()):
+            return "submitted", ""
+        if CODE_TEXT.search(body) and not CODE_TEXT.search(before):
+            return "blocked", ""
+        if button.count() and button.first.is_enabled() and (complaints := flagged(page)):
+            return "rejected", "; ".join(filter(None, complaints))[:300]
+    return "unclear", ""

@@ -25,12 +25,12 @@ BOT_CHECK = """(() => { const g = {ready: f => f && f(), execute: async () => 'r
 # WebTransport make on their own, and messages sent while a page is closing (sendBeacon, keepalive).
 # Greenhouse also waits for its upload to report 100%, which a caught upload never does by itself.
 PAGE_SETUP = """(() => {
-  const set = (name, value) => Object.defineProperty(window, name, {value, writable: false, configurable: false});
-  for (const name of ['Worker', 'SharedWorker', 'WebTransport', 'RTCPeerConnection', 'webkitRTCPeerConnection']) set(name, undefined);
+  for (const name of ['Worker', 'SharedWorker', 'WebTransport', 'RTCPeerConnection', 'webkitRTCPeerConnection'])
+    Object.defineProperty(window, name, {get: () => undefined, set() {}, configurable: false});
   let closing = false;
   addEventListener('pagehide', () => { closing = true; }, true);
   const {fetch} = window, {send} = XMLHttpRequest.prototype, never = new Promise(() => {});
-  set('fetch', async (what, how) => closing ? never : fetch(new Request(what, {...how, keepalive: false})));
+  window.fetch = async (what, how) => closing ? never : fetch(new Request(what, {...how, keepalive: false}));
   Object.defineProperty(Navigator.prototype, 'sendBeacon', {value: (url, body) => {
     window.fetch(url, {method: 'POST', body, mode: 'no-cors'}).catch(() => 0); return true; }});
   XMLHttpRequest.prototype.send = function (...args) {
@@ -133,9 +133,9 @@ class Guard:
 
     def _form(self, form_id: str) -> dict:
         while self.postings:
-            posting = self.postings.pop().json()["data"]["jobPosting"]
+            posting = self.postings.pop(0).json()["data"]["jobPosting"]
             for form in [posting["applicationForm"], *(posting["surveyForms"] or [])]:
-                self.forms.setdefault(form["id"], form)
+                self.forms[form["id"]] = form
         return self.forms[form_id]
 
     def application(self) -> list[dict]:
@@ -147,6 +147,7 @@ class Guard:
 
 def sample(answer: dict):
     """A stand-in for a question you have not answered. Only ever used in a rehearsal."""
+    label = answer["label"]
     if answer["kind"] == "checkbox":
         return "yes"
     if answer["kind"] == "checkboxes":
@@ -155,7 +156,11 @@ def sample(answer: dict):
         return answer["options"][0]
     if answer["kind"] == "date":
         return "2027-06-01"
-    return "https://example.com" if re.search(r"url|link|website|github|portfolio", answer["label"], re.I) else "Sample answer"
+    if answer["kind"] == "combobox":  # a search box, in practice for places
+        return "California" if re.search(r"\bstate\b", label, re.I) else "San Francisco, California"
+    if re.search(r"\byear$|how many|number of", label, re.I):
+        return "2025"
+    return "https://example.com" if re.search(r"url|link|website|github|portfolio", label, re.I) else "Sample answer"
 
 
 def run(cfg: Config, url: str) -> dict:
@@ -182,12 +187,14 @@ def run(cfg: Config, url: str) -> dict:
                             a["value"], a["source"] = sample(a), "sample"
                     store.move(job_id, "approved", answers=answers,
                                approved_hash=plan_hash(answers, file_hash(job["resume"])))
+                    guard.caught.clear()  # reading the form also tries to save answers
                     report["result"] = worker.submit(store.get(job_id))
                     job = store.get(job_id)
-                    if report["result"] != "new":
+                    if report["result"] == "new":
+                        worker.prepare(job)
+                        job = store.get(job_id)
+                    elif report["result"] not in ("questions", "ready"):
                         break
-                    worker.prepare(job)
-                    job = store.get(job_id)
                 report["note"] = job["note"]
             report["answers"] = [{k: a[k] for k in ("label", "kind", "required", "value", "source")} for a in job["answers"]]
             report["would_send"] = guard.application()

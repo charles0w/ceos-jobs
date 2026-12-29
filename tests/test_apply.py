@@ -85,9 +85,13 @@ def test_answer_that_reveals_a_new_question_comes_back_to_you(worker, store, cli
     job_id = add("greenhouse.html", "greenhouse")
     worker.step()
     client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "Yes"}))
-    assert worker.step() == "new" and site.received == []
-    client(f"/job/{job_id}/save", do="save")
-    assert store.get(job_id)["note"]
+    assert worker.step() == "questions" and site.received == []
+    job = store.get(job_id)
+    assert "another question" in job["note"] and job["approved_hash"] is None
+    assert [a["label"] for a in job["answers"] if a["required"] and not a["value"]] == ["Name them"]
+    assert job["answers"][index_of(job, REL)]["value"] == "Yes"  # what you typed is still there
+    client(f"/job/{job_id}/save", do="approve", **form_data(job, **{"Name them": "Alex Lee"}))
+    assert worker.step() == "submitted" and site.received[0]["q3"] == "Alex Lee"
 
 
 def test_changed_form_is_not_submitted(worker, store, client, add, site):

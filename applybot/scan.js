@@ -22,6 +22,17 @@
     const label = [...box.querySelectorAll('label')].find(l => !l.querySelector('input') && !(l.control && /radio|checkbox/.test(l.control.type)));
     return text(label) || clean(box.getAttribute('aria-label'));
   };
+  // Ashby's education boxes carry a caption that is not tied to the control. Stop at the question itself.
+  const caption = (el, box) => {
+    for (let p = el.parentElement; p && p !== box; p = p.parentElement) {
+      const label = [...p.querySelectorAll('label')].find(l => !l.querySelector('input') && (!l.control || l.control === el));
+      if (label) return text(label);
+    }
+    return '';
+  };
+  // A month list and a year list side by side share one caption.
+  const part = (label, options) => /\b(month|year)\b/i.test(label) ? '' :
+    options.some(o => /^january$/i.test(o)) ? ' month' : options.length > 1 && options.every(o => /^\d{4}$/.test(o)) ? ' year' : '';
   const starred = t => /\*\s*$|✱\s*$|\(required\)\s*$/i.test(t);
   const strip = t => t.replace(/[\s*✱]+$/, '').replace(/\s*\(required\)$/i, '').trim();
   const markedRequired = box => !!box && [...box.querySelectorAll('label,legend')].some(l => /(^|[_\s-])required/i.test(l.className));
@@ -38,7 +49,7 @@
     out.push({label, kind, required: required || starred(raw), options, n: counts[id]++, selector: tag(el)});
   };
 
-  const controls = [...document.querySelectorAll('input,select,textarea')].filter(el =>
+  const controls = [...document.querySelectorAll('input,select,textarea,[contenteditable=true]')].filter(el =>
     !['hidden', 'submit', 'button', 'image', 'reset', 'search'].includes(el.type) &&
     !/recaptcha|hcaptcha|turnstile/i.test(el.name + el.id + el.className) && !el.disabled &&
     el.getAttribute('aria-hidden') !== 'true');
@@ -67,15 +78,24 @@
         const heading = title(box);
         // A lone tick box under a heading keeps the heading, so you can see what you agree to.
         push(el, heading && heading !== names[0] ? `${strip(heading)}: ${names[0]}` : names[0], 'checkbox', req || starred(heading) || markedRequired(box));
-      } else push(box || el.parentElement, title(box), el.type === 'radio' ? 'radio' : 'checkboxes', group.some(g => g.required || g.getAttribute('aria-required') === 'true') || markedRequired(box), names);
+        continue;
+      }
+      // Ashby puts its text-message consent inside the phone question. Say what is being asked.
+      const about = el.type === 'radio' && box && box.querySelector('[class*=consent-description] [class*=consentBody]');
+      const wrap = about ? group[0].closest('[class*=consentRadioGroup]') || box : box || el.parentElement;
+      push(wrap, about ? `${strip(title(box))}: ${text(about).slice(0, 240)}` : title(box), el.type === 'radio' ? 'radio' : 'checkboxes', group.some(g => g.required || g.getAttribute('aria-required') === 'true') || markedRequired(box), names);
       continue;
     }
     if (!visible(el)) continue; // hidden trap fields are for bots; leave them alone
-    const label = own(el) || title(box) || clean(el.placeholder);
+    const label = own(el) || caption(el, box) || title(box) || clean(el.placeholder);
     const must = req || markedRequired(box);
-    if (el.tagName === 'SELECT') push(el, label, 'select', must, [...el.options].filter(o => o.value !== '' && !o.disabled).map(o => clean(o.textContent)));
+    if (el.tagName === 'SELECT') {
+      const options = [...el.options].filter(o => o.value !== '' && !o.disabled).map(o => clean(o.textContent));
+      push(el, strip(label) + part(label, options), 'select', must || starred(label), options);
+    }
     else if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list') push(el, label, 'combobox', must);
-    else push(el, label, el.tagName === 'TEXTAREA' ? 'textarea' : el.type === 'date' ? 'date' : 'text', must);
+    else push(el, label, el.tagName === 'TEXTAREA' || el.isContentEditable ? 'textarea' :
+      el.type === 'date' || el.closest('.react-datepicker-wrapper,.ashby-application-form-input-date') ? 'date' : 'text', must);
   }
   return out;
 }

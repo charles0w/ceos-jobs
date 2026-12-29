@@ -13,6 +13,7 @@ from playwright.sync_api import sync_playwright
 from . import form, links
 from .answers import Resolver, drop_job_dates, missing
 from .config import Config, ConfigError
+from .rehearse import Guard
 from .store import Store, file_hash, plan_hash
 
 
@@ -35,7 +36,38 @@ def resolve(cfg: Config, store: Store, job: dict, fields) -> list[dict]:
     r = Resolver(cfg.profile, cfg.answers, store.saved(), job["company"], job["location"])
     answers = [r.answer(f) for f in fields]
     drop_job_dates(answers)
+    # Reading a form again must not lose what you typed for this job. You still approve it again.
+    typed = {a["key"]: a for a in job["answers"] if a["source"] == "you"}
+    for a in answers:
+        was = typed.get(a.key)
+        if was and (was["kind"], was["options"]) == (a.kind, a.options):
+            a.value, a.source = was["value"], "you"
+        if not _fits(a.kind, a.value):
+            a.value, a.source = None, "blank"
+    _whole_dates(answers)
     return [a.dump() for a in answers]
+
+
+def _whole_dates(answers) -> None:
+    """A month without its year is worse than a blank: Ashby then fills in the current year by itself."""
+    parts = {a.key: a for a in answers}
+    for a in answers:
+        other = parts.get(a.key.replace(" month#", " year#") if " month#" in a.key else a.key.replace(" year#", " month#"))
+        if other and other is not a and a.source == "profile" and other.value is None:
+            a.value, a.source = None, "blank"
+
+
+def _fits(kind: str, value) -> bool:
+    """A calendar box needs a day. "May 2028" does not name one, so that is for you to answer."""
+    return kind != "date" or value is None or form.as_date(value) is not None
+
+
+def _why(err: Exception) -> str:
+    if isinstance(err, (form.FormError, ConfigError)):
+        return str(err)
+    if type(err).__name__ == "TargetClosedError":
+        return "The browser window was closed."
+    return f"{type(err).__name__}: {(str(err).splitlines() or [''])[0]}"
 
 
 def refresh_waiting(cfg: Config, store: Store) -> None:
@@ -45,7 +77,7 @@ def refresh_waiting(cfg: Config, store: Store) -> None:
         changed = False
         for a in missing(job["answers"]):
             new = r.answer(form.Field(a["label"], a["kind"], a["required"], a["options"]))
-            if new.value is not None:
+            if new.value is not None and _fits(new.kind, new.value):
                 a["value"], a["source"], changed = new.value, new.source, True
         if changed:
             store.move(job["id"], "questions" if missing(job["answers"]) else "ready",
@@ -84,37 +116,44 @@ class Worker:
         return {"channel": channel} if channel else {}
 
     def _reading_page(self):
+        """Ashby stores answers as they are typed, so reading a form happens behind the guard:
+        nothing you wrote goes out before you approve it."""
         if self.reader is None or not self.reader.is_connected():
-            self.reader = self.pw.chromium.launch(headless=True, **self._launch_options())
-        context = self.reader.new_context(viewport=VIEW, **self._guard_options())
-        if self.guard:
-            self.guard.attach(context)
+            self.reader = self._start(lambda: self.pw.chromium.launch(headless=True, **self._launch_options()))
+        context = self.reader.new_context(viewport=VIEW, service_workers="block")
+        (self.guard or Guard()).attach(context)
         return context.new_page()
 
-    def _guard_options(self) -> dict:
-        return {"service_workers": "block"} if self.guard else {}
+    @staticmethod
+    def _start(launch):
+        try:
+            return launch()
+        except Exception as err:
+            raise ConfigError("The browser did not start. Close any other applybot window, and check browser_channel "
+                              f"and browser_path in settings.yaml.\n{str(err).splitlines()[0]}") from err
 
     def _submitting_page(self):
         def start():
             context = self.pw.chromium.launch_persistent_context(
                 str(self.cfg.home / "browser"), headless=self.headless,
-                viewport=VIEW, **self._guard_options(), **self._launch_options())
+                viewport=VIEW, **({"service_workers": "block"} if self.guard else {}), **self._launch_options())
             if self.guard:
                 self.guard.attach(context)
             return context
         if self.window is None:
-            self.window = start()
+            self.window = self._start(start)
         try:
             return self.window.new_page()
         except Exception:  # you closed the window; open a fresh one
-            self.window = start()
+            self.window = self._start(start)
             return self.window.new_page()
 
     @staticmethod
     def _open(page, job: dict):
         page.goto(job["apply_url"], wait_until="domcontentloaded", timeout=45000)
         try:
-            page.locator("input:visible, textarea:visible").first.wait_for(timeout=20000)
+            # A closed posting can lead to the company's job list, which has boxes to type in but nothing to submit.
+            page.get_by_role("button", name=form.SUBMIT).first.wait_for(timeout=20000)
         except Exception:
             raise form.FormError("no application form on the page (the posting may be closed)") from None
         page.wait_for_timeout(1200)
@@ -126,6 +165,7 @@ class Worker:
                             note="This site is not supported yet. Open it and apply by hand.")
             return "yours"
         page = self._reading_page()
+        saves = form.Saves(page)
         try:
             self._open(page, job)
             answers: list[dict] = []
@@ -137,19 +177,24 @@ class Worker:
                 if [f.key for f in fields] == [a["key"] for a in answers]:
                     break
                 answers = resolve(self.cfg, self.store, job, fields)
-                trouble = form.fill(page, fields, answers, resume=None)
+                trouble = form.fill(page, fields, answers, None, saves)
             resume = self.cfg.resume_for(job["title"])
             page.screenshot(path=self.shots / f"{job['id']}-preview.png", full_page=True)
             status = "questions" if missing(answers) else "ready"
+            notes = [job["note"], "Preview: " + "; ".join(trouble) if trouble else ""]
+            if files := [a["label"] for a in missing(answers) if a["kind"] == "file"]:
+                status = "yours"  # only the résumé is ever attached, so this could never be completed here
+                notes.append(f"This form also needs a file that only you can add ({', '.join(files)}). Apply by hand.")
             self.store.move(job["id"], status, only_from=("new",), answers=answers, resume=str(resume),
                             resume_hash=file_hash(resume), prepared_at=time.time(), approved_hash=None,
-                            note=" ".join(x for x in (job["note"], "Preview: " + "; ".join(trouble) if trouble else "") if x))
-        except (form.FormError, ConfigError, OSError) as err:
-            status = self._fail(job, str(err), "new")
+                            note=" ".join(filter(None, notes)))
         except Exception as err:
-            status = self._fail(job, f"{type(err).__name__}: {str(err).splitlines()[0]}", "new")
+            status = self._fail(job, _why(err), "new")
         finally:
-            page.context.close()
+            try:
+                page.context.close()
+            except Exception:
+                pass  # the browser is gone; the next job starts a new one
         return status
 
     def _fail(self, job: dict, note: str, was: str) -> str:
@@ -162,23 +207,27 @@ class Worker:
         if not job["approved_hash"] or not resume.exists() \
                 or plan_hash(job["answers"], file_hash(resume)) != job["approved_hash"]:
             return self._again(job, "Your résumé or answers changed after you approved. Please review again.")
-        page, keep = self._submitting_page(), False
+        page, keep, pressed = self._submitting_page(), False, False
+        saves = form.Saves(page)
         try:
             self._open(page, job)
             plan = {a["key"]: a for a in job["answers"]}
-            fields = []
-            for _ in range(4):
+            fields, before = [], None
+            for _ in range(5):
                 fields = form.read(page)
-                if any(self._differs(f, plan.get(f.key)) for f in fields):
+                keys = {f.key for f in fields}
+                if keys - saves.attached == before:
+                    break
+                if any(f.key in plan and self._differs(f, plan[f.key]) for f in fields) or (before is None and keys - set(plan)):
                     return self._again(job, "The form changed after you approved. Please review again.")
-                trouble = form.fill(page, fields, job["answers"], resume)
-                if trouble:
+                if keys - set(plan):
+                    return self._follow_up(job, page, fields)
+                if trouble := form.fill(page, fields, job["answers"], resume, saves):
                     keep = True
                     return self._hand_over(job, page, "Not submitted: " + "; ".join(trouble) +
                                            ". Fix it and submit in the browser window, then mark it submitted here.")
-                if {f.key for f in form.read(page)} == {f.key for f in fields}:
-                    break
-            if {f.key for f in fields} != set(plan):
+                before = keys - saves.attached
+            if keys | saves.attached != set(plan):
                 return self._again(job, "The form changed after you approved. Please review again.")
 
             if job["ats"] in links.ASSISTED:
@@ -192,15 +241,13 @@ class Worker:
             # The gate. Only an approved job can pass, and only once.
             if not self.store.move(job["id"], "submitting", only_from=("approved",)):
                 return "skipped"
+            pressed = True
             try:
-                result = form.press_submit(page)
+                result, words = form.press_submit(page)
             except form.FormError as err:  # raised before the click
-                self.store.move(job["id"], "failed", only_from=("submitting",), note=str(err), approved_hash=None)
-                return "failed"
-            except Exception as err:
-                self.store.move(job["id"], "check", note=f"Lost the page after pressing submit ({type(err).__name__}). "
-                                                         "Check your email before trying again.")
-                return "check"
+                keep = True
+                return self._hand_over(job, page, f"Not submitted: {err}. Finish in the browser window, "
+                                                  "then mark it submitted here.")
             self._shot(page, job)
             if result == "submitted":
                 self.store.move(job["id"], "submitted", submitted_at=time.time(), note="")
@@ -210,15 +257,20 @@ class Worker:
                 return self._hand_over(job, page, "The site wants a CAPTCHA or an emailed code. "
                                                   "Finish in the browser window, then mark it submitted here.")
             if result == "rejected":
-                return self._hand_over(job, page, "The site flagged one or more answers. Fix them in the browser window.")
+                return self._hand_over(job, page, f"The site flagged one or more answers{': ' + words if words else ''}. "
+                                                  "Fix them in the browser window.")
             self.open_pages[job["id"]] = page
-            self.store.move(job["id"], "check", note="Pressed submit but saw no confirmation. Check the browser "
-                                                     "window and your email before trying again.")
+            self.store.move(job["id"], "check", note=(
+                f"The site did not accept it, and said: {words}" if result == "refused" else
+                "Pressed submit but saw no confirmation. Check the browser window and your email before trying again."))
             return "check"
-        except form.FormError as err:
-            return self._fail(job, str(err), "approved")
         except Exception as err:
-            return self._fail(job, f"{type(err).__name__}: {str(err).splitlines()[0]}", "approved")
+            if pressed:  # we cannot know whether it went through
+                self.store.move(job["id"], "check", only_from=("submitting",),
+                                note=f"Lost the page after pressing submit ({_why(err)}) "
+                                     "Check your email before trying again.")
+                return "check"
+            return self._fail(job, _why(err), "approved")
         finally:
             if not keep:
                 try:
@@ -227,27 +279,48 @@ class Worker:
                     pass
 
     @staticmethod
-    def _differs(f, a: dict | None) -> bool:
-        return a is None or f.kind != a["kind"] or f.options != a["options"] or (f.required and not a["required"])
+    def _differs(f, a: dict) -> bool:
+        return f.kind != a["kind"] or f.options != a["options"] or (f.required and not a["required"])
 
     def _again(self, job: dict, note: str) -> str:
         self.store.move(job["id"], "new", only_from=("approved",), note=note, approved_hash=None)
         return "new"
+
+    def _follow_up(self, job: dict, page, fields) -> str:
+        """One of your answers brought up a question you have not seen. Add it and ask you again."""
+        plan = {a["key"]: a for a in job["answers"]}
+        answers = [plan.pop(a["key"], a) for a in resolve(self.cfg, self.store, job, fields)] + list(plan.values())
+        self._shot(page, job, "preview")
+        status = "questions" if missing(answers) else "ready"
+        self.store.move(job["id"], status, only_from=("approved",), answers=answers, approved_hash=None,
+                        note="Not submitted: one of your answers brought up another question. Please review again.")
+        return status
 
     def _hand_over(self, job: dict, page, note: str) -> str:
         self.open_pages[job["id"]] = page
         self.store.move(job["id"], "yours", only_from=("approved", "submitting"), note=note)
         return "yours"
 
-    def _shot(self, page, job: dict) -> None:
+    def _shot(self, page, job: dict, name: str = "after") -> None:
         try:
-            page.screenshot(path=self.shots / f"{job['id']}-after.png", full_page=True)
+            page.screenshot(path=self.shots / f"{job['id']}-{name}.png", full_page=True)
         except Exception:
             pass  # a missing picture must not change what happened
+
+    def _close_finished(self) -> None:
+        """Close windows you no longer need, so an application you started over is not sent by hand as well."""
+        for job_id, page in list(self.open_pages.items()):
+            if (self.store.get(job_id) or {}).get("status") not in ("yours", "check"):
+                del self.open_pages[job_id]
+                try:
+                    page.close()
+                except Exception:
+                    pass
 
     # -- one turn of the loop -------------------------------------------------
     def step(self) -> str | None:
         """Do the most urgent thing: approved first, then anything new. None when idle."""
+        self._close_finished()
         s, today = self.cfg.settings, midnight()
         if (job := self.store.next("approved")) and \
                 self.store.count_since("submitted_at", today) < s["max_submitted_per_day"]:
