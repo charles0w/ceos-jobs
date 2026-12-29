@@ -24,7 +24,10 @@
         {% for o in a.options %}<option value="{{ o }}" {{ "selected" if o == a.value }}>{{ o }}</option>{% endfor %}</select>
     {% elif a.kind == "textarea" %}<textarea id="a{{ i }}" name="a{{ i }}" rows="6" {% if most %}aria-describedby="m{{ i }}"{% endif %}>
 {{ a.value or "" }}</textarea>
-    {% else %}<input type="{{ input_type(a) }}" id="a{{ i }}" name="a{{ i }}" value="{{ a.value or '' }}" {% if most %}aria-describedby="m{{ i }}"{% endif %}>{% endif %}
+    {% else %}<input type="{{ input_type(a) }}" id="a{{ i }}" name="a{{ i }}" value="{{ a.value or '' }}" {% if most %}aria-describedby="m{{ i }}"{% endif %} {% if a.offers %}list="l{{ i }}"{% endif %}>{% endif %}
+    {% if a.offers %}<datalist id="l{{ i }}">{% for o in a.offers %}<option value="{{ o }}"></option>{% endfor %}</datalist>
+    <p class="dim">Your answer was not clearly one of the site's choices. It offers: {{ a.offers|join("; ") }}</p>
+    {% elif a.kind == "combobox" and not a.options and not a.value %}<p class="dim">The site looks this up in its own list, so write it the way a list would.</p>{% endif %}
     <div class="foot dim">
       {% if most %}<span class="limit" id="m{{ i }}" data-most="{{ most[0] }}" data-unit="{{ most[1] }}">Limit: {{ most[0] }} {{ most[1] }}</span>{% endif %}
       <span>{{ {"profile": "From your profile", "answers.yaml": "From your answers file", "saved": "You saved this earlier", "you": "You typed this"}.get(a.source, "Not answered") }}</span>

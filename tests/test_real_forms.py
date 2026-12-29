@@ -4,8 +4,9 @@ import json
 import pytest
 
 from applybot import config, form
+from applybot.answers import missing
 from applybot.store import file_hash, plan_hash
-from applybot.worker import MAYBE_SENT, Worker
+from applybot.worker import MAYBE_SENT, Worker, refresh_waiting
 
 HEAD = """<!doctype html><title>Form</title><style>[hidden]{display:none}</style>
 <script>
@@ -305,8 +306,8 @@ def test_a_preselected_choice_that_only_looks_alike_is_replaced(try_form):
 SEARCH = """<div class="field"><label for="m">Location</label><input id="m" role="combobox"></div><script>
 const shut = () => document.querySelectorAll('.menu').forEach(m => m.remove());
 const draw = list => { shut(); const menu = document.createElement('div'); menu.className = 'menu';
-  for (const t of list) { const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = t;
-    o.onclick = () => { $('m').value = t; shut(); }; menu.append(o); } document.body.append(menu); };
+  for (const t of list) { const o = document.createElement('div'); o.setAttribute('role', 'option'); o.innerText = t;
+    o.onclick = () => { $('m').value = t.split('\\n')[0]; shut(); }; menu.append(o); } document.body.append(menu); };
 let later; $('m').oninput = () => { clearTimeout(later); if ($('m').value.length < 3) return;
   draw(%s); later = setTimeout(() => draw(%s), 700); };
 document.addEventListener('keydown', e => e.key === 'Escape' && shut());</script>"""
@@ -323,6 +324,56 @@ def test_search_box_waits_and_picks_the_right_place(try_form, first, then, wante
     job = try_form(NAME + RESUME + SEARCH % (json.dumps(first), json.dumps(then)) + BUTTON, Location=wanted)
     assert [s["m"] for s in try_form.sent()] == ([sent] if sent else [])
     assert job["status"] == ("submitted" if sent else "yours")
+
+
+def lookup(label, *offered):
+    """A box that offers whatever contains the typed words."""
+    return (SEARCH % ("found()", "found()")).replace("Location", label).replace(
+        "<script>", f"<script>const found = () => {json.dumps(offered)}.filter(o => o.toLowerCase().includes($('m').value.toLowerCase()));")
+
+
+BERKELEY = "University of California, Berkeley"
+
+
+@pytest.mark.parametrize("offered, status, sent", [
+    ([f"{BERKELEY}\nUnited States\nberkeley.edu", "University of California, Davis\nUnited States\nucdavis.edu"], "submitted", 1),
+    ([f"{BERKELEY}\nUnited States\na.edu", f"{BERKELEY}\nCanada\nb.ca"], "questions", 0),  # which one?
+    (["University of California, Davis\nUnited States\nucdavis.edu"], "questions", 0),
+])
+def test_school_lists_that_add_the_country(try_form, worker, offered, status, sent):
+    page = NAME + RESUME + lookup("School*", *offered) + BUTTON
+    job = try_form(page, step=lambda job: job["answers"][2]["value"] and worker.submit(job))
+    assert try_form.prepared["status"] == ("ready" if sent else "questions") and len(try_form.sent()) == sent
+    if sent:
+        assert job["status"] == status and job["answers"][2]["value"] == BERKELEY
+
+
+def test_another_of_your_spellings_is_tried(try_form, cfg):
+    cfg.profile["education"]["major"] = ["Data Science", "Statistics"]
+    job = try_form(NAME + RESUME + lookup("Discipline*", "Biology", "Statistics") + BUTTON)
+    assert try_form.prepared["status"] == "ready" and job["status"] == "submitted"
+    assert try_form.sent()[0]["m"] == "Statistics"
+
+
+def test_when_nothing_fits_you_see_what_the_site_offers(try_form, cfg, store):
+    cfg.profile["education"]["major"] = ["Statistics"]
+    try_form(NAME + RESUME + lookup("Discipline*", "Statistics & Decision Theory", "Biology") + BUTTON, step=lambda job: None)
+    asked = try_form.prepared["answers"][2]
+    assert try_form.prepared["status"] == "questions" and asked["value"] is None
+    assert asked["offers"] == ["Statistics & Decision Theory"]
+    job_id = try_form.prepared["id"]
+    store.move(job_id, "questions")
+    refresh_waiting(cfg, store)  # you saved something else meanwhile
+    assert store.get(job_id)["answers"][2]["value"] is None
+
+
+def test_an_answer_that_makes_a_consent_required(try_form, cfg):
+    """Greenhouse asks for consent once you answer a demographic question."""
+    cfg.profile["self_id"] = {"gender": ["Woman"]}
+    try_form(NAME + RESUME + field("Gender", '<input id="gender">')
+             + '<div class="checkbox"><input type="checkbox" id="c"><label for="c">I consent to this<b id="star"></b></label></div>'
+             + "<script>$('gender').oninput = () => { $('star').textContent = ' *'; };</script>" + BUTTON, step=lambda job: None)
+    assert [a["label"] for a in missing(try_form.prepared["answers"])] == ["I consent to this"]
 
 
 CONSENTS = """<fieldset class="checkbox" id="qs"><legend>Topics*</legend><div><input type="checkbox" id="t1" name="q[]"><label for="t1">Imaging</label></div>

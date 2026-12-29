@@ -154,8 +154,8 @@ def sample(answer: dict):
         return "yes"
     if answer["kind"] == "checkboxes":
         return answer["options"][:1]
-    if answer["options"]:
-        return answer["options"][0]
+    if answer["options"] or answer.get("offers"):
+        return (answer["options"] or answer["offers"])[0]
     if answer["kind"] == "date":
         return "2027-06-01"
     if answer["kind"] == "combobox":  # a search box, for schools or places

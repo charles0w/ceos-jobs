@@ -506,6 +506,11 @@ def test_what_you_cleared_is_not_filled_in_again(web, put, store, cfg):
     assert store.get(untouched)["answers"][0]["value"] == "3.8"
 
 
+def test_the_page_shows_what_a_search_box_offers(web, put):
+    page = web.text(f"/job/{put('questions', [dict(q('School', 'combobox'), offers=['Ann Arbor', EVIL])])}")
+    assert '<option value="Ann Arbor">' in page and "It offers: Ann Arbor;" in page and EVIL not in page
+
+
 def test_a_blank_you_approve_stays_blank(web, put, store):
     job_id = put()
     web.post(job_id, {**web.form(job_id).data, "a1": "My essay"}, "approve")

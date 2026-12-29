@@ -83,7 +83,9 @@ def refresh_waiting(cfg: Config, store: Store) -> None:
     for job in store.list("questions"):
         fields = [form.Field(a["label"], a["kind"], a["required"], a["options"], int(a["key"].rsplit("#", 1)[1]))
                   for a in job["answers"]]
-        answers = resolve(cfg, store, job, fields)
+        # Only blanks are filled in. One the site did not recognize needs your words, not the profile's again.
+        answers = [new if not old["value"] and (new["source"] == "saved" or not old.get("offers")) else old
+                   for old, new in zip(job["answers"], resolve(cfg, store, job, fields))]
         if answers != job["answers"]:
             store.move(job["id"], "questions" if missing(answers) else "ready",
                        only_from=("questions",), as_of=job["updated_at"], answers=answers)
@@ -184,7 +186,8 @@ class Worker:
                 fields = form.read(page)
                 if not fields:
                     raise form.FormError("no questions found on the page")
-                if [f.key for f in fields] == [a["key"] for a in answers]:
+                # Answering can also turn an optional question into a required one.
+                if [(f.key, f.required) for f in fields] == [(a["key"], a["required"]) for a in answers]:
                     break
                 answers = resolve(self.cfg, self.store, job, fields)
                 trouble = form.fill(page, fields, answers, None, saves)
@@ -228,10 +231,10 @@ class Worker:
             for _ in range(len(plan) + 2):  # each answer can bring up one more question
                 fields = form.read(page)
                 keys = {f.key for f in fields}
-                if keys - saves.attached == before:
-                    break
                 if any(f.key in plan and self._differs(f, plan[f.key]) for f in fields) or (before is None and keys - set(plan)):
                     return self._again(job, "The form changed after you approved. Please review again.")
+                if keys - saves.attached == before:
+                    break
                 if keys - set(plan):
                     return self._follow_up(job, page, fields)
                 if trouble := form.fill(page, fields, job["answers"], resume, saves):

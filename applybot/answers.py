@@ -169,6 +169,8 @@ class Answer:
     options: list[str]
     value: str | list[str] | None  # None means nobody has answered it
     source: str                    # profile | answers.yaml | saved | you | cleared (by you) | blank
+    also: list[str] = field(default_factory=list)    # other spellings, for a search box that may not know the first
+    offers: list[str] = field(default_factory=list)  # what a search box offered when none of them clearly fit
 
     def dump(self) -> dict:
         return asdict(self)
@@ -412,7 +414,11 @@ class Resolver:
                 return made(self._fit(f, raw, every=True), "answers.yaml")
         if consent or FOLLOW_UP.search(f.label.strip()):
             return made(None, "blank")
-        return made(self._fit(f, self._known(f)), "profile")
+        raw = self._known(f)
+        a = made(self._fit(f, raw), "profile")
+        if f.kind == "combobox" and not f.options and isinstance(raw, list) and a.value is not None:
+            a.also = [str(other) for other in raw if str(other) != a.value]
+        return a
 
     # -- shaping --------------------------------------------------------------
     def _reuse(self, f: Field, saved):

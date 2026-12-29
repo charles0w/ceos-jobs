@@ -51,6 +51,10 @@ def loose(text: str) -> str:
 class FormError(Exception):
     """The form could not be read or filled exactly as planned. Nothing was submitted."""
 
+    def __init__(self, text: str, offers: list[str] | None = None):
+        super().__init__(text)
+        self.offers = offers  # what a search box offered instead. None when that is not the problem
+
 
 class Saves:
     """Watches the page store answers while the form is being filled. Create before the page opens."""
@@ -160,8 +164,10 @@ def _peek(page, box) -> list[str]:
 def fill(page, fields: list[Field], answers: list[dict], resume: Path | None, saves: Saves) -> list[str]:
     """Put the planned answers in, and return a note for each one the page did not take.
 
-    `resume=None` leaves files alone (used for the preview)."""
+    `resume=None` is the preview. It leaves files alone, and settles search boxes: another of your spellings
+    may be the one the site knows, and when none is, the question becomes yours, with what the site offers."""
     trouble: dict[str, str] = {}
+    given = {a["key"]: a for a in answers}
     plan = {a["key"]: a.get("value") for a in answers}
     has = lambda f: f.kind != "file" and plan.get(f.key) not in BLANK
     # Files first: some forms read the résumé and overwrite other boxes with what they found.
@@ -177,7 +183,10 @@ def fill(page, fields: list[Field], answers: list[dict], resume: Path | None, sa
                 continue
             _put(page, f, plan[f.key])
         except FormError as err:
-            trouble[f.key] = str(err)
+            if resume is None and err.offers is not None:
+                plan[f.key] = _settle_search(page, f, given[f.key], err.offers)
+            else:
+                trouble[f.key] = str(err)
         except Exception as err:
             trouble[f.key] = f"could not fill {f.label!r}: {str(err).splitlines()[0]}"
     # Leaving a box makes Ashby save it. If pressing submit is what leaves it, the press is ignored.
@@ -189,6 +198,18 @@ def fill(page, fields: list[Field], answers: list[dict], resume: Path | None, sa
         trouble["saving"] = str(err)
     wrong = check(page, fields, answers)
     return list({**wrong, **trouble}.values())
+
+
+def _settle_search(page, f: Field, answer: dict, offers: list[str]) -> str | None:
+    for other in answer.get("also", []):
+        try:
+            _put(page, f, other)
+            answer["value"] = other
+            return other
+        except FormError as err:
+            offers = offers or err.offers or []
+    answer.update(value=None, source="blank", offers=offers[:12])
+    return None
 
 
 def check(page, fields: list[Field], answers: list[dict]) -> dict[str, str]:
@@ -274,7 +295,7 @@ def _put(page, f: Field, value) -> None:
 def _pick(page, f: Field, box, value: str) -> None:
     # Search boxes know places and schools by their first words better than by the whole answer.
     searches = [None] if f.options else list(dict.fromkeys([value.split(",")[0], value]))
-    found = False
+    found, offers = False, []
     for typed in searches:
         if typed is None:
             found = _open(page, box, 6000)
@@ -285,24 +306,32 @@ def _pick(page, f: Field, box, value: str) -> None:
             box.press_sequentially(typed, delay=25)
         texts, same = [], 0
         for _ in range(24):  # search boxes keep refining for a moment
-            last, texts = texts, [clean(t) for t in page.locator(OPTION).all_inner_texts()]
+            last, texts = texts, page.locator(OPTION).all_inner_texts()
             same = same + 1 if texts == last else 0
             found = found or bool(texts)
-            hit = _match(texts, value, whole=bool(f.options), settled=same >= 4)
+            # Some school lists add the country and web address on lines of their own.
+            names = [clean(t) if f.options else clean(t.strip().split("\n")[0]) for t in texts]
+            hit = _match(names, value, whole=bool(f.options), settled=same >= 4)
+            if hit is not None and names.count(names[hit]) > 1 and len({t for t, n in zip(texts, names) if n == names[hit]}) > 1:
+                hit = None  # one name, two countries
             if hit is not None and _click_option(page, hit, texts[hit]):
-                box.evaluate("(el, t) => el.setAttribute('data-applybot-picked', t)", texts[hit])
+                box.evaluate("(el, t) => el.setAttribute('data-applybot-picked', t)", names[hit])
                 return
+            if typed is not None and same >= (8 if texts else 12):  # it has had its time
+                break
             page.wait_for_timeout(250)
+        if typed is not None:
+            offers = offers or list(dict.fromkeys(names))
     page.keyboard.press("Escape")
     raise FormError(f"{value!r} is not clearly one of the choices for {f.label!r}" if found
-                    else f"no choices appeared for {f.label!r}")
+                    else f"no choices appeared for {f.label!r}", None if f.options else offers)
 
 
 def _click_option(page, index: int, text: str) -> bool:
     """Click a choice, unless the list was redrawn since we read it."""
     try:
         option = page.locator(OPTION).nth(index).element_handle(timeout=1000)
-        if clean(option.inner_text()) != text:
+        if option.inner_text() != text:
             return False
         option.click(timeout=5000)
         return True
