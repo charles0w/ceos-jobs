@@ -2,7 +2,7 @@
 
 Applybot finds internship postings, opens the real application form, and fills it in from your profile. You check the answers on a page on your own computer. It submits only what you approve.
 
-- **Nothing is sent without your approval.** You approve one exact set of answers and one résumé file. If the form, an answer or the file changes afterwards, it comes back to you.
+- **No application is sent without your approval.** You approve one exact set of answers and one résumé file. If the form, an answer or the file changes afterwards, it comes back to you.
 - **It doesn't guess.** Answers come from the facts and answers you gave it. Anything else is a question for you. Boxes that ask for your consent are always left to you.
 - **It never presses Submit twice.** If the site shows no confirmation, the job goes to "Check these" for you to look into.
 - **It doesn't solve or avoid CAPTCHAs**, and it doesn't hide that it is automated.
@@ -70,13 +70,15 @@ It lists anything missing or mistyped, and tests that the browser starts. Repeat
 
 ## Practice first
 
-This fills in a real form and presses the real button, with everything that would be sent caught on your computer:
+This fills in a real form and presses the real button, but catches the application on your computer, so the employer never gets it:
 
 ```bash
 uv run applybot rehearse "link to a Greenhouse or Ashby job"
 ```
 
-Keep the quotes around the link. It prints each answer and marks the questions you would still have to answer. Your file and answers are not sent, and it does not touch your job list. Loading the form is an ordinary visit to the page.
+Keep the quotes around the link. It prints each answer and marks the questions you would still have to answer. It does not touch your job list.
+
+Some things still reach the site. Opening the form is an ordinary visit to the page. A box that suggests places or schools while you type sends what is typed into it, such as your city, to get the suggestions.
 
 ## Use it
 
@@ -128,7 +130,7 @@ To keep your private folder somewhere else, set the `APPLYBOT_HOME` environment 
 **What leaves your computer.**
 
 - To find jobs, applybot reads public lists from GitHub, Greenhouse, Ashby and Lever. Those requests carry nothing about you beyond what any visit does.
-- To make a preview, it opens the real form in a hidden browser and types in your answers, **before you approve**. It does not submit or attach your résumé, but a site could record what is typed.
+- To make a preview, it opens the real form in a hidden browser and types in your answers, **before you approve**. It does not submit or attach your résumé. But some sites, such as Ashby, save each answer as it is typed, so assume the site can see your answers from this moment on, even if you then skip the job.
 - After you approve, your answers and résumé go to the site you are applying on.
 
 There is no account, no tracking and no AI service, and nothing is sent to the author. The review page only answers to your own computer.
@@ -158,7 +160,7 @@ To update, run `git pull` and `uv sync`. To uninstall, delete this folder and yo
 | `applybot/answers.py` | Question to answer, or to "ask me" |
 | `applybot/scan.js`, `form.py` | Read, fill, verify and submit a form |
 | `applybot/worker.py` | The approval gate and daily limits |
-| `applybot/rehearse.py` | The guard that lets nothing out during a rehearsal |
+| `applybot/rehearse.py` | The guard that catches the application during a rehearsal |
 | `applybot/finder.py`, `links.py` | Feed, company boards, pasted links |
 | `applybot/web.py` | Review page, reachable from this computer only |
 | `applybot/config.py`, `ask.py`, `cli.py` | Settings, first-time questions, commands |

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import logging
 import os
@@ -18,7 +19,11 @@ from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
 
 from . import config, finder, links
+from .answers import missing
 from .store import Store
+
+# Everything that a bad connection or a surprising reply can raise.
+BAD_REPLY = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError)
 
 
 class Stop(Exception):
@@ -31,9 +36,11 @@ def network(err: Exception, what: str) -> str:
     if "CERTIFICATE_VERIFY_FAILED" in str(err):
         return (f"could not make a secure connection to {what}. On a Mac with Python from python.org, run "
                 "`Install Certificates.command` in the Python folder under Applications.")
+    if isinstance(err, http.client.HTTPException):
+        return f"the connection to {what} stopped halfway. Try again in a moment."
     if isinstance(err, OSError):  # includes URLError and timeouts
         return f"could not reach {what}. Are you online?"
-    return f"{what} sent something that is not a job list"
+    return f"{what} sent something I can't read"
 
 
 def browser_trouble(settings: dict) -> str | None:
@@ -47,7 +54,10 @@ def browser_trouble(settings: dict) -> str | None:
         text = str(err)
         if "missing dependencies" in text:
             return f"the browser needs system files that are missing. Run: {own} --with-deps"
-        if channel and not path and re.search("is not (found|supported)|Unsupported chromium channel", text):
+        if channel and not path and "Unsupported chromium channel" in text:
+            return (f"browser_channel in settings.yaml is {channel!r}, which is not a browser I know. Use chrome or msedge, "
+                    f'or run `{own}` and set it to "".')
+        if channel and not path and re.search("is not (found|supported)", text):
             return (f"the browser {channel!r} is not installed. Install Google Chrome, or run `{own}` and set "
                     'browser_channel: "" in settings.yaml.')
         if "Executable doesn't exist" in text and not path:
@@ -108,6 +118,10 @@ def _run(cfg, store) -> None:
 def _init(source: Path | None) -> None:
     profile = None
     if source is None and sys.stdin.isatty() and not (config.home() / "profile.yaml").exists():
+        try:
+            import readline  # noqa: F401. Makes the arrow keys work in input(). Windows does that by itself.
+        except ImportError:
+            pass
         from .ask import interview
         print(f"This sets up {config.home()}, a private folder on this computer.")
         if input("Answer a few questions now to fill in your profile? [Y/n] ").strip().lower() in ("", "y", "yes"):
@@ -123,13 +137,13 @@ def _find(settings: dict) -> None:
     try:
         rows, _ = finder.fetch(settings["feed_url"])
         items = finder.from_feed(rows, settings)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+    except BAD_REPLY as err:
         raise Stop(f"The job feed: {network(err, settings['feed_url'])}") from err
     for ats, boards in settings["watch"].items():
         for board in boards:
             try:
                 items += finder.from_board(ats, board, settings)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+            except BAD_REPLY as err:
                 print(network(err, f"{ats}/{board}"), file=sys.stderr)
     for i in sorted(items, key=lambda i: -(i["posted_at"] or 0)):
         print(f"{i['company']} | {i['title']} | {'; '.join(i['places'])} | {i['url']}")
@@ -140,11 +154,14 @@ def _add(store: Store, urls: list[str]) -> int:
     failed = 0
     for url in urls:
         try:
-            print(f"{url}: {finder.add_link(store, url)[1]}")
+            links.parse(url)
         except ValueError as err:
             failed = 1
             print(f"Not added: {err}", file=sys.stderr)
-        except OSError as err:
+            continue
+        try:
+            print(f"{url}: {finder.add_link(store, url)[1]}")
+        except BAD_REPLY as err:
             failed = 1
             print(f"Not added: {url}: {network(err, 'the job site')}", file=sys.stderr)
     return failed
@@ -160,8 +177,9 @@ def _rehearse(cfg, link: str, out: Path | None) -> None:
         raise Stop(f"The folder for {out} does not exist.")
     try:
         report = rehearse.run(cfg, link)
-    except urllib.error.URLError as err:
-        raise Stop(network(err, "the job site").capitalize()) from err
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException, ValueError) as err:
+        said = network(err, "the job site")
+        raise Stop(said[0].upper() + said[1:]) from err
     if out:
         out.touch(mode=0o600)
         out.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -170,12 +188,25 @@ def _rehearse(cfg, link: str, out: Path | None) -> None:
     if report["would_send"] and report.get("result") in ("submitted", "check"):
         print("It worked. The form was filled in and submitted, and the application was caught on this computer.")
     else:
-        print(f"It did not get as far as submitting. {report['note']}")
+        print(f"It did not get as far as submitting. {_why_it_ended(report, link)}")
     for a in report["answers"]:
         value = ", ".join(a["value"]) if isinstance(a["value"], list) else a["value"]
         print(f"  {'*' if a['required'] else ' '} {a['label'][:80]}: {value or '(blank)'}"
-              + (" [sample, needs your answer]" if a["source"] == "sample" else ""))
-    print("Nothing was sent.")
+              + (" [sample, needs your answer]" if a["source"] == "sample" else
+                 " [needs your answer]" if missing([a]) else ""))
+    print("No application was sent.")
+
+
+def _why_it_ended(report: dict, link: str) -> str:
+    """The notes are written for `run`, where there is a browser window and an approval. Here there is neither."""
+    if report.get("result") in ("new", "questions", "ready"):
+        return ("After a sample answer, the form asks something more. Put your own answers to the marked questions in "
+                "answers.yaml, then try again.")
+    note = " ".join(s for s in re.split(r"(?<=\.) ", report["note"])
+                    if not re.search("browser window|mark it submitted", s))
+    if not note and links.parse(link).ats in links.ASSISTED:
+        return "The form was filled in. On this site you solve the CAPTCHA and submit yourself, so the practice ends here."
+    return note
 
 
 def command(args) -> int:
@@ -226,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("find", help="list matching jobs without queueing them")
     p = sub.add_parser("add", help="queue one or more job links")
     p.add_argument("links", nargs="+", metavar="link")
-    p = sub.add_parser("rehearse", help="practice on a real form without sending anything")
+    p = sub.add_parser("rehearse", help="practice on a real form without sending an application")
     p.add_argument("link")
     p.add_argument("--json", type=Path, metavar="FILE",
                    help="also write the full report. It holds your personal details, so keep it private")

@@ -1,11 +1,15 @@
 """What a new person runs into: setup, typing mistakes, and a computer that is not ready."""
+import http.client
 import io
+import json
 import os
 import re
+import select
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 from pathlib import Path
@@ -122,6 +126,15 @@ def test_yes_and_no(cfg):
     ("profile.yaml", "identity:\n  first_name: “Sam”\n", "curly quotes"),
     ("profile.yaml", "work:\n  us_citizen: green card\n", "must be true or false"),
     ("profile.yaml", "work:\n  needs_sponsorship: [true]\n", "must be true or false"),
+    ("profile.yaml", "how_heard:\n  - Other: a friend\n", "how_heard has a colon in it"),
+    ("profile.yaml", "how_heard:\n  Other: a friend\n", "how_heard has a colon in it"),
+    ("profile.yaml", "past_employers:\n  - Initech Capital: 2025\n", "past_employers has a colon in it"),
+    ("profile.yaml", "past_employers: [Yes]\n", "Put it in quotes"),
+    ("profile.yaml", "education:\n  major:\n    - Computer Science: AI track\n", "education.major has a colon in it"),
+    ("profile.yaml", "education:\n  degree: [[Bachelor's]]\n", "education.degree"),
+    ("profile.yaml", 'identity:\n  first_name: "Sma\\u001b[D"\n', "first_name has a character you can't see"),
+    ("answers.yaml", '- match: why\n  answer: "a\\u0000b"\n', "answer has a character you can't see"),
+    ("answers.yaml", "- match: why\n  answer:\n    - Because: I like it\n", "has a colon in it"),
     ("profile.yaml", "resumes:\n  - match: quant\n", "path: resume.pdf"),
     ("profile.yaml", "resumes:\n  - path: a.pdf\n    match: '('\n", "not a valid search pattern"),
     ("answers.yaml", "- match: why\n", "needs both"),
@@ -163,6 +176,40 @@ def test_forgiving_where_the_meaning_is_clear(cfg):
     assert s["watch"] == {"greenhouse": ["abc"], "lever": []}
 
 
+def test_a_dash_with_nothing_after_it_is_blank(cfg):
+    write("profile.yaml", "education:\n  major:\n    -\n    - Physics\npast_employers:\n  -\nhow_heard:\n  -\n")
+    write("answers.yaml", "- match: hobbies\n  answer:\n    -\n    - Chess\n")
+    cfg = config.load()
+    assert cfg.profile["education"]["major"] == ["Physics"] and cfg.answers[0]["answer"] == ["Chess"]
+    assert cfg.profile["past_employers"] == cfg.profile["how_heard"] == []
+
+
+def test_line_breaks_in_an_answer_are_fine(cfg):
+    write("answers.yaml", "- match: why\n  answer: |\n    First.\n\n    Second.\n")
+    assert config.load().answers[0]["answer"] == "First.\n\nSecond.\n"
+
+
+def test_search_words_are_matched_to_the_feeds_own(run, cfg):
+    write("settings.yaml", "term: autumn  2027\ncategories: [software, ai/ml/data]\ndegree: masters\nbrowser_channel: Chrome\n")
+    s = config.load().settings
+    assert (s["term"], s["categories"], s["degree"]) == ("Fall 2027", ["Software", "AI/ML/Data"], "Master's")
+    assert s["browser_channel"] == "chrome"
+    assert "feed" not in run("check")[1]
+
+
+@pytest.mark.parametrize("text, hint", [
+    ("term: Sumer 2027\n", "like Summer 2027"),
+    ("term: 2027\n", "like Summer 2027"),
+    ("categories: [Sofware]\n", "no categories 'Sofware'"),
+    ("categories: []\n", "categories is empty"),
+    ("categories:\n", "categories is empty"),
+])
+def test_search_words_the_feed_does_not_have(run, cfg, text, hint):
+    write("settings.yaml", text)
+    code, said = run("check")
+    assert code == 0 and hint in said, said
+
+
 @pytest.mark.parametrize("text", ["", "# nothing here\n", "\n\n"])
 def test_empty_files(run, cfg, text):
     for name in config.FILES:
@@ -200,10 +247,10 @@ def test_resume_path_with_spaces_and_home(run, cfg, monkeypatch, tmp_path):
 
 def test_typos_are_pointed_out(run, cfg):
     edit_profile(identity={**PROFILE["identity"], "linkdin": "x"})
-    write("settings.yaml", "max_submited_per_day: 1\ncategories: [software]\n")
+    write("settings.yaml", "max_submited_per_day: 1\ncategories: [softwear]\n")
     code, said = run("check")
     assert code == 0 and "Did you mean linkedin?" in said and "Did you mean max_submitted_per_day?" in said
-    assert "no categories 'software'" in said
+    assert "no categories 'softwear'" in said
 
 
 def test_template_has_no_notes_of_its_own(run, cfg):
@@ -214,8 +261,9 @@ def test_template_has_no_notes_of_its_own(run, cfg):
 
 # -- the computer ----------------------------------------------------------------
 def test_missing_browser_is_explained(cfg):
-    assert "Install Google Chrome" in cli.browser_trouble({"browser_path": "", "browser_channel": "msedge-canary"})
-    assert "Install Google Chrome" in cli.browser_trouble({"browser_path": "", "browser_channel": "crome"})
+    assert "Install Google Chrome" in cli.browser_trouble({"browser_path": "", "browser_channel": "chrome-canary"})
+    said = cli.browser_trouble({"browser_path": "", "browser_channel": "crome"})
+    assert "not a browser I know" in said and "Install Google" not in said
     assert cli.browser_trouble(cfg.settings) is None
 
 
@@ -252,7 +300,10 @@ def test_no_screen(run, cfg, monkeypatch):
     (TimeoutError("timed out"), "Are you online?"),
     (urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED]"), "Install Certificates"),
     (urllib.error.HTTPError("u", 404, "x", {}, io.BytesIO()), "404"),
-    (ValueError("Expecting value: line 1"), "not a job list"),
+    (http.client.IncompleteRead(b"[", 4991), "stopped halfway"),
+    (http.client.BadStatusLine("x"), "stopped halfway"),
+    (ConnectionResetError("reset"), "Are you online?"),
+    (json.JSONDecodeError("Expecting value", "<html>", 0), "can't read"),
 ])
 def test_no_internet(run, cfg, monkeypatch, error, hint):
     def fetch(*_, **__):
@@ -260,9 +311,35 @@ def test_no_internet(run, cfg, monkeypatch, error, hint):
     monkeypatch.setattr(finder, "fetch", fetch)
     code, said = run("find")
     assert code == 1 and hint in said
-    if isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError):
-        assert run("add", "https://acme.com/jobs?gh_jid=123")[0] == 1
-        assert run("rehearse", "https://acme.com/jobs?gh_jid=123")[0] == 1
+
+
+@pytest.mark.parametrize("error, hint", [
+    (http.client.IncompleteRead(b"[", 4991), "stopped halfway"),
+    (json.JSONDecodeError("Expecting value", "<html>", 0), "can't read"),
+    (TimeoutError("timed out"), "Are you online?"),
+    (urllib.error.URLError("[Errno 8] nodename nor servname provided"), "Are you online?"),
+])
+def test_trouble_while_adding_a_link(run, cfg, monkeypatch, error, hint):
+    def add_link(*_):
+        raise error
+    monkeypatch.setattr(finder, "add_link", add_link)
+    for command in ("add", "rehearse"):
+        code, said = run(command, "https://job-boards.greenhouse.io/acme/jobs/123")
+        assert code == 1 and hint in said, said
+
+
+def test_download_that_stops_halfway(run, cfg, site):
+    """The real thing: the server promises 5000 bytes and hangs up after 9."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(9999)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n[{\"a\": 1,")
+        threading.Thread(target=serve, daemon=True).start()
+        write("settings.yaml", f"feed_url: http://127.0.0.1:{server.getsockname()[1]}/feed.json\n")
+        code, said = run("find")
+    assert code == 1 and "The job feed: " in said, said
 
 
 def test_one_bad_link_does_not_stop_the_others(run, cfg):
@@ -281,6 +358,10 @@ def test_rehearse_checks_the_link_and_the_report_folder_first(run, cfg, tmp_path
     (dict(result="submitted", note="", would_send=[{}]), "It worked", "None"),
     (dict(result="failed", note="No choices appeared.", would_send=[]), "did not get as far as submitting. No choices appeared.", "It worked"),
     (dict(prepared="yours", note="This site is not supported yet.", would_send=[]), "not supported yet", "It worked"),
+    (dict(result="yours", note="Not submitted: 'GPA' did not keep the answer '4'. Fix it and submit in the browser window, "
+                               "then mark it submitted here.", would_send=[]), "did not keep the answer '4'.", "window"),
+    (dict(result="new", note="The form changed after you approved. Please review again.", would_send=[]),
+     "asks something more", "approved"),
 ])
 def test_rehearsal_result_is_in_plain_words(run, cfg, monkeypatch, tmp_path, change, hint, unwanted):
     from applybot import rehearse
@@ -291,8 +372,20 @@ def test_rehearsal_result_is_in_plain_words(run, cfg, monkeypatch, tmp_path, cha
     monkeypatch.setattr(rehearse, "run", lambda *_: report)
     code, said = run("rehearse", "https://example.com/1", "--json", tmp_path / "r.json")
     assert code == 0 and hint in said and unwanted not in said
-    assert "Languages: Python, Go [sample" in said and "Why?: (blank)" in said and "Nothing was sent" in said
+    assert "Languages: Python, Go [sample" in said and "Why?: (blank)" in said and "No application was sent." in said
+    assert "Nothing was sent" not in said
     assert (tmp_path / "r.json").exists() and (os.name == "nt" or (tmp_path / "r.json").stat().st_mode & 0o77 == 0)
+
+
+def test_rehearsal_on_a_site_you_submit_yourself(run, cfg, monkeypatch):
+    from applybot import rehearse
+    monkeypatch.setattr(rehearse, "run", lambda *_: dict(
+        company="Acme", title="Intern", prepared="ready", result="yours", would_send=[], answers=[
+            dict(label="Name them", kind="text", required=True, value=None, source="blank")],
+        note="Filled in and waiting in the browser window. Solve the CAPTCHA, press submit, then mark it submitted here."))
+    code, said = run("rehearse", "https://jobs.lever.co/acme/00000000-0000-0000-0000-000000000000")
+    assert code == 0 and "you solve the CAPTCHA and submit" in said and "window" not in said and "mark it" not in said
+    assert "Name them: (blank) [needs your answer]" in said
 
 
 def test_damaged_job_list(run, cfg):
@@ -364,6 +457,63 @@ def test_interview_writes_a_working_profile(run, tmp_path, monkeypatch):
     assert edu["school"] == 'UC "Berkeley": EECS # 1' and edu["degree"] == ["Bachelor's Degree", "Bachelor's"]
     assert (edu["gpa"], edu["graduation"], edu["graduation_month"], edu["graduation_year"]) == ("3.80", ["May 2028"], "May", "2028")
     assert cfg.resume_for("Intern") == resume and config.problems(cfg) == []
+
+
+@pytest.mark.parametrize("typed, month, year", [
+    ("May 2028", "May", "2028"), ("dec. 2028", "December", "2028"), ("Sept 2028", "September", "2028"),
+    ("Spring 2028", None, None), ("Class 2028", None, None), ("Ma 2028", None, None), ("2028", None, None),
+])
+def test_graduation_month_is_never_guessed(typed, month, year):
+    edu = yaml.safe_load(ask.interview(answers(graduation=typed), lambda _: None))["education"]
+    assert (edu["graduation"], edu["graduation_month"], edu["graduation_year"]) == ([typed], month, year)
+
+
+@pytest.mark.parametrize("junk", ["Sma\x1b[D\x1b[D", "Ren\udce9"])
+def test_names_with_stray_characters_are_asked_again(junk):
+    typed, said = iter([junk, "Sam"]), []
+    text = ask.interview(lambda p: next(typed) if "First name" in p else "", said.append)
+    assert yaml.safe_load(text)["identity"]["first_name"] == "Sam" and "again" in " ".join(said)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a Unix terminal")
+def test_arrow_keys_edit_the_line(tmp_path):
+    pty = pytest.importorskip("pty")
+    pytest.importorskip("readline")
+    ours, theirs = pty.openpty()
+    pytest.importorskip("termios").tcsetwinsize(theirs, (24, 200))  # wide, so no question is wrapped
+    p = subprocess.Popen([sys.executable, "-m", "applybot.cli", "init"], stdin=theirs, stdout=theirs, stderr=theirs,
+                         env={**os.environ, "APPLYBOT_HOME": str(tmp_path / "home"), "TERM": "xterm"}, start_new_session=True)
+    os.close(theirs)
+    said = b""
+    try:
+        def until(text):
+            nonlocal said
+            while text not in said:
+                assert select.select([ours], [], [], 20)[0], said
+                said += os.read(ours, 9999)
+            said = said.split(text, 1)[1]
+        until(b"[Y/n]")
+        os.write(ours, b"y\n")
+        until(b"First name: ")
+        os.write(ours, b"Sma\x1b[D\x1b[DX\n")
+        for _ in range(len(ask.QUESTIONS)):
+            until(b": ")
+            os.write(ours, b"\n")
+        assert p.wait(timeout=20) == 0
+    finally:
+        p.poll() is None and p.kill()
+        os.close(ours)
+    assert yaml.safe_load((tmp_path / "home/profile.yaml").read_text())["identity"]["first_name"] == "SXma"
+
+
+def test_a_failed_write_leaves_nothing_behind(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPLYBOT_HOME", str(tmp_path / "home"))
+    with pytest.raises(UnicodeEncodeError):
+        config.init(profile="first_name: Ren\udce9\n")
+    assert list((tmp_path / "home").iterdir()) == []
+    config.init(profile="identity: {first_name: Sam}\n")
+    assert config.load().profile["identity"]["first_name"] == "Sam"
+    assert sorted(p.name for p in (tmp_path / "home").iterdir()) == sorted(config.FILES)
 
 
 def test_every_question_has_a_place_in_the_template():
