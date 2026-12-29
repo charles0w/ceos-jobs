@@ -40,13 +40,14 @@
   document.querySelectorAll('[data-applybot]').forEach(el => el.removeAttribute('data-applybot'));
   const out = [], seen = new Set(), counts = {};
   let serial = 0;
-  const tag = el => { el.setAttribute('data-applybot', String(++serial)); return `[data-applybot="${serial}"]`; };
-  const push = (el, raw, kind, required, options = []) => {
+  const tag = els => { serial++; els.forEach(el => el.setAttribute('data-applybot', String(serial))); return `[data-applybot="${serial}"]`; };
+  // A question drawn as several boxes is tagged on each of them, in the order of its options.
+  const push = (els, raw, kind, required, options = []) => {
     const label = strip(raw);
     // A question we cannot read must reach you, never slip through as an optional blank.
-    if (!label) return push(el, '(question with no label, see the preview)', kind, kind !== 'file', options);
+    if (!label) return push(els, '(question with no label, see the preview)', kind, kind !== 'file', options);
     const id = label.toLowerCase(); counts[id] = counts[id] || 0;
-    out.push({label, kind, required: required || starred(raw), options, n: counts[id]++, selector: tag(el)});
+    out.push({label, kind, required: required || starred(raw), options, n: counts[id]++, selector: tag([els].flat())});
   };
 
   const controls = [...document.querySelectorAll('input,select,textarea,[contenteditable=true]')].filter(el =>
@@ -68,7 +69,9 @@
       if (buttons.length === 2) { seen.add(el); push(box, title(box), 'buttons', req || markedRequired(box), buttons.map(b => clean(b.textContent))); continue; }
     }
     if (el.type === 'radio' || el.type === 'checkbox') {
-      const near = [...(box || document).querySelectorAll(`input[type=${el.type}]`)];
+      // Greenhouse puts data consents straight into the form. Boxes there belong together only if they share a name.
+      const near = box ? [...box.querySelectorAll(`input[type=${el.type}]`)] :
+        controls.filter(c => c === el || (c.type === el.type && el.name && c.name === el.name));
       const group = el.type === 'radio' && el.name ? [...document.querySelectorAll(`input[type=radio][name="${CSS.escape(el.name)}"]`)] : near;
       const shown = group.some(g => visible(g) || (g.labels && g.labels[0] && visible(g.labels[0])));
       group.forEach(g => seen.add(g));
@@ -82,8 +85,7 @@
       }
       // Ashby puts its text-message consent inside the phone question. Say what is being asked.
       const about = el.type === 'radio' && box && box.querySelector('[class*=consent-description] [class*=consentBody]');
-      const wrap = about ? group[0].closest('[class*=consentRadioGroup]') || box : box || el.parentElement;
-      push(wrap, about ? `${strip(title(box))}: ${text(about).slice(0, 240)}` : title(box), el.type === 'radio' ? 'radio' : 'checkboxes', group.some(g => g.required || g.getAttribute('aria-required') === 'true') || markedRequired(box), names);
+      push(group, about ? `${strip(title(box))}: ${text(about).slice(0, 240)}` : title(box), el.type === 'radio' ? 'radio' : 'checkboxes', group.some(g => g.required || g.getAttribute('aria-required') === 'true') || markedRequired(box), names);
       continue;
     }
     if (!visible(el)) continue; // hidden trap fields are for bots; leave them alone

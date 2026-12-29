@@ -37,11 +37,11 @@ def resolve(cfg: Config, store: Store, job: dict, fields) -> list[dict]:
     answers = [r.answer(f) for f in fields]
     drop_job_dates(answers)
     # Reading a form again must not lose what you typed for this job. You still approve it again.
-    typed = {a["key"]: a for a in job["answers"] if a["source"] == "you"}
+    typed = {a["key"]: a for a in job["answers"] if a["source"] in ("you", "cleared")}
     for a in answers:
         was = typed.get(a.key)
-        if was and (was["kind"], was["options"]) == (a.kind, a.options):
-            a.value, a.source = was["value"], "you"
+        if was and (was["source"] == "cleared" or (was["kind"], was["options"]) == (a.kind, a.options)):
+            a.value, a.source = was["value"], was["source"]
         if not _fits(a.kind, a.value):
             a.value, a.source = None, "blank"
     _whole_dates(answers)
@@ -208,6 +208,11 @@ class Worker:
 
     # -- step 2: submit exactly what was approved -----------------------------
     def submit(self, job: dict) -> str:
+        for a in job["answers"]:  # what you approved as blank stays blank if the form has to be read again
+            if a["value"] in form.BLANK:
+                a["source"] = "cleared"
+        if not self.store.move(job["id"], "approved", only_from=("approved",), answers=job["answers"]):
+            return "skipped"
         resume = Path(job["resume"])
         if not job["approved_hash"] or missing(job["answers"]) or not resume.exists() \
                 or plan_hash(job["answers"], file_hash(resume)) != job["approved_hash"]:
@@ -218,7 +223,7 @@ class Worker:
             self._open(page, job)
             plan = {a["key"]: a for a in job["answers"]}
             fields, before = [], None
-            for _ in range(5):
+            for _ in range(len(plan) + 2):  # each answer can bring up one more question
                 fields = form.read(page)
                 keys = {f.key for f in fields}
                 if keys - saves.attached == before:
@@ -232,6 +237,10 @@ class Worker:
                     return self._hand_over(job, page, "Not submitted: " + "; ".join(trouble) +
                                            ". Fix it and submit in the browser window, then mark it submitted here.")
                 before = keys - saves.attached
+            else:
+                keep = True
+                return self._hand_over(job, page, "Not submitted: the questions keep changing. "
+                                                  "Finish in the browser window, then mark it submitted here.")
             if keys | saves.attached != set(plan):
                 return self._again(job, "The form changed after you approved. Please review again.")
 
@@ -249,6 +258,14 @@ class Worker:
                 keep = True
                 return self._hand_over(job, page, f"Not submitted: {err}. Finish in the browser window, "
                                                   "then mark it submitted here.")
+            # Look once more: a page can still change boxes on its own, for example after reading the résumé.
+            fields = form.read(page)
+            if {f.key for f in fields} | saves.attached != set(plan):
+                return self._again(job, "The form changed after you approved. Please review again.")
+            if trouble := form.check(page, fields, job["answers"]):
+                keep = True
+                return self._hand_over(job, page, "Not submitted: " + "; ".join(trouble.values()) +
+                                       ". Fix it and submit in the browser window, then mark it submitted here.")
             # The gate. Only an approved job can pass, and only once.
             if not self.store.move(job["id"], "submitting", only_from=("approved",)):
                 return "skipped"
