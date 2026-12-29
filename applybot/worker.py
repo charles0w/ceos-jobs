@@ -209,7 +209,7 @@ class Worker:
     # -- step 2: submit exactly what was approved -----------------------------
     def submit(self, job: dict) -> str:
         resume = Path(job["resume"])
-        if not job["approved_hash"] or not resume.exists() \
+        if not job["approved_hash"] or missing(job["answers"]) or not resume.exists() \
                 or plan_hash(job["answers"], file_hash(resume)) != job["approved_hash"]:
             return self._again(job, "Your résumé or answers changed after you approved. Please review again.")
         page, keep, pressed = self._submitting_page(), False, False

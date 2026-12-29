@@ -137,6 +137,7 @@ def test_text_message_consent_is_named_and_left_to_you(try_form):
     consent = next(a for a in try_form.prepared["answers"] if a["kind"] == "radio")
     assert consent["label"] == "Phone: Check Yes or No to receive texts." and consent["required"] and consent["value"] is None
     assert try_form.prepared["status"] == "questions"
+    assert job["status"] == "new" and try_form.sent() == []  # approval without an answer does not count
 
 
 DATE = """<div class="field"><label for="d">Expected graduation date*</label><div class="react-datepicker-wrapper"><input id="d"></div></div>
