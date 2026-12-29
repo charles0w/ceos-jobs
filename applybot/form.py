@@ -34,6 +34,11 @@ FLAGGED = ('[aria-invalid="true"]:visible, .helper-text--error:visible, [class*=
            ' [class*="errorsContainer"]:visible')
 # Ashby stores each answer as it is typed, and Greenhouse uploads the résumé at once.
 SAVES = re.compile(r"ApiSetFormValue|ApiCreateFileUpload|ApiAddManyFiles|ApiSubmitCandidate|amazonaws\.com|upload", re.I)
+# Everything the form holds right now, as one text.
+CONTENTS = """() => JSON.stringify([...document.querySelectorAll(
+  'input:not([type=hidden]),select,textarea,[contenteditable=true],[aria-pressed],.select__single-value,.select__multi-value__label')]
+  .filter(e => !/captcha|turnstile/i.test((e.name || '') + e.id))
+  .map(e => /^(checkbox|radio)$/.test(e.type) ? e.checked : e.getAttribute('aria-pressed') || (e.value ?? e.textContent)))"""
 CHALLENGE = ('iframe[src*="recaptcha"][src*="bframe"], iframe[src*="hcaptcha"][src*="challenge"],'
              ' iframe[title*="challenge" i]')
 
@@ -453,13 +458,27 @@ def _confirms(sentence: str) -> bool:
     return any(not NOT_YET.search(sentence[:m.start()]) for m in DONE_TEXT.finditer(sentence))
 
 
-def press_submit(page, button, wait_ms: int = 25000) -> tuple[str, str]:
+def contents(page) -> str:
+    return page.evaluate(CONTENTS)
+
+
+def press_submit(page, button, checked: str, wait_ms: int = 25000) -> tuple[str, str]:
     """Press submit once. Returns what happened, and the site's own words where it gave any.
 
-    submitted, blocked (CAPTCHA or code), rejected (answers flagged), refused, or unclear."""
+    submitted, blocked (CAPTCHA or code), rejected (answers flagged), refused, or unclear. Also "changed": the
+    form no longer held what you `checked` when the click arrived, so the click was stopped before the site saw it."""
+    page.evaluate("""checked => addEventListener('click', e => { if ((%s)() !== checked) {
+        e.preventDefault(); e.stopImmediatePropagation(); document.documentElement.dataset.applybotStopped = 'yes'; } },
+        {capture: true, once: true})""" % CONTENTS, checked)
     # Postings often say "thank you for your application" up front, so only new sentences count.
     before, address = clean(" ".join(_sentences(page.locator("body").inner_text()))), page.url
     button.click()
+    try:
+        if page.evaluate("document.documentElement.dataset.applybotStopped"):
+            return "changed", ""
+    except Exception:
+        if page.is_closed():
+            raise  # otherwise the press has already led to another page
     for _ in range(wait_ms // 500):
         page.wait_for_timeout(500)
         try:

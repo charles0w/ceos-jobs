@@ -49,6 +49,7 @@ def test_file_from_the_first_version_keeps_everything(tmp_path):
     assert store.saved() == {"*|why": "because"} and store.meta("feed_at") == 5
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps the home folder private instead")
 def test_only_you_can_read_the_file(tmp_path):
     before = os.umask(0o022)
     try:
@@ -64,6 +65,7 @@ def test_only_you_can_read_the_file(tmp_path):
     assert len(modes) == 3 and set(modes.values()) == {0o600}, modes
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps the home folder private instead")
 def test_file_is_private_from_the_first_moment(tmp_path, monkeypatch):
     seen = []
     real = sqlite3.connect
@@ -198,6 +200,7 @@ def test_remembered_answers_can_be_forgotten(store):
     assert store.saved() == {"acme|q": "x"}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot change the time zone of one program")
 @pytest.mark.parametrize("day, hours", [((2027, 3, 14), 23), ((2027, 11, 7), 25), ((2027, 6, 1), 24)])
 def test_daily_limits_reset_at_your_midnight_also_when_clocks_change(store, monkeypatch, day, hours):
     monkeypatch.setenv("TZ", "America/Los_Angeles")

@@ -264,6 +264,7 @@ class Worker:
                 return self._hand_over(job, page, f"Not submitted: {err}. Finish in the browser window, "
                                                   "then mark it submitted here.")
             # Look once more: a page can still change boxes on its own, for example after reading the résumé.
+            checked = form.contents(page)
             fields = form.read(page)
             if {f.key for f in fields} | saves.attached != set(plan):
                 return self._again(job, "The form changed after you approved. Please review again.")
@@ -275,12 +276,15 @@ class Worker:
             if not self.store.move(job["id"], "submitting", only_from=("approved",), as_of=job["updated_at"]):
                 return "skipped"
             pressed = True
-            result, words = form.press_submit(page, button)
+            result, words = form.press_submit(page, button, checked)
             self._shot(page, job)
             if result == "submitted":
                 self.store.move(job["id"], "submitted", submitted_at=time.time(), note="")
                 return "submitted"
             keep = True
+            if result == "changed":
+                return self._hand_over(job, page, "Not submitted: the page changed an answer at the last moment. Check it "
+                                                  "and submit in the browser window, then mark it submitted here.", pressed)
             if result == "blocked":
                 return self._hand_over(job, page, "The site wants a CAPTCHA or an emailed code. "
                                                   "Finish in the browser window, then mark it submitted here.", pressed)

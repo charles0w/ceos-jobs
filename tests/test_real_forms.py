@@ -1,5 +1,6 @@
 """Behaviour seen on real Greenhouse and Ashby forms, and what the worker does when things go wrong."""
 import json
+import os
 
 import pytest
 
@@ -261,7 +262,8 @@ def test_long_and_unusual_answers_arrive_unchanged(try_form):
     assert try_form.sent()[0]["why"].strip() == essay.strip() and try_form.sent()[0]["nick"] == "Zoë O'Neil-Ñandú"
 
 
-@pytest.mark.parametrize("name", ["Sam's Résumé (final)  v2.1 [1] & 100%.pdf", "履歴書.pdf", "a" * 120 + ".pdf", '"quoted".pdf'])
+@pytest.mark.parametrize("name", ["Sam's Résumé (final)  v2.1 [1] & 100%.pdf", "履歴書.pdf", "a" * 120 + ".pdf",
+                                  pytest.param('"quoted".pdf', marks=pytest.mark.skipif(os.name == "nt", reason="not a Windows file name"))])
 def test_odd_resume_file_names(cfg, try_form, name):
     (cfg.home / name).write_bytes(b"%PDF-1.4 test")
     cfg.profile["resumes"] = [{"path": name}]
@@ -414,6 +416,17 @@ def test_values_the_page_changes_late_are_not_submitted(try_form, delay):
     job = try_form(NAME + RESUME + field("Expected salary", '<input id="salary">') + BUTTON + late)
     assert (job["status"] == "yours" and not try_form.sent()) or \
         {k: try_form.sent()[0][k] for k in ("first_name", "salary")} == {"first_name": "Sam", "salary": ""}
+
+
+def test_a_change_between_the_last_look_and_the_click_stops_the_click(try_form, monkeypatch):
+    real = form.press_submit
+
+    def late(page, *rest):
+        page.evaluate("$('first_name').value = 'SAMUEL J'")
+        return real(page, *rest)
+    monkeypatch.setattr(form, "press_submit", late)
+    job = try_form(NAME + RESUME + BUTTON)
+    assert job["status"] == "yours" and "last moment" in job["note"] and try_form.sent() == []
 
 
 def test_values_changed_just_before_pressing_are_noticed(try_form, monkeypatch):

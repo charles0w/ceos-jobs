@@ -501,6 +501,11 @@ def test_arrow_keys_edit_the_line(tmp_path):
         for _ in range(len(ask.QUESTIONS)):
             until(b": ")
             os.write(ours, b"\n")
+        while p.poll() is None and select.select([ours], [], [], 20)[0]:  # macOS keeps it waiting until all is read
+            try:
+                os.read(ours, 9999)
+            except OSError:  # Linux says so when the other end is closed
+                break
         assert p.wait(timeout=20) == 0
     finally:
         p.poll() is None and p.kill()
