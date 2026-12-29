@@ -10,7 +10,7 @@ import json
 import re
 import tempfile
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
 from . import finder
 from .answers import missing
@@ -49,7 +49,8 @@ def is_read(method: str, url: str, body: bytes) -> bool:
     parts = urlparse(url)
     if method in ("GET", "HEAD", "OPTIONS"):
         # GraphQL can also be sent in the address, and an email checker is told your address.
-        return not re.search(r"(^|&)(query|extensions)=", parts.query) and "email-address-validator" not in url
+        return not {"query", "extensions"} & {k for k, _ in parse_qsl(parts.query, keep_blank_values=True)} \
+            and "email-address-validator" not in url
     # Ashby loads its forms with GraphQL queries sent as POST. Mutations are writes.
     if method == "POST" and parts.scheme == "https" and parts.hostname == "jobs.ashbyhq.com":
         try:

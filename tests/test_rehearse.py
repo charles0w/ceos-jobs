@@ -49,6 +49,7 @@ def test_only_ashby_queries_may_be_posted():
         assert not is_read(method, GRAPHQL, look)
     assert is_read("GET", "https://job-boards.greenhouse.io/a/jobs/1?query_id=2", b"")
     assert not is_read("GET", GRAPHQL + "?op=x&query=mutation%7Bsubmit%7D", b"")
+    assert not is_read("GET", GRAPHQL + "?op=x&%71uery=mutation%7Bsubmit%7D", b"")
     assert not is_read("GET", "https://email-address-validator.us.greenhouse.io/address/validate?address=sam", b"")
 
 
