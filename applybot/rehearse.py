@@ -157,7 +157,9 @@ def sample(answer: dict):
         return answer["options"][0]
     if answer["kind"] == "date":
         return "2027-06-01"
-    if answer["kind"] == "combobox":  # a search box, in practice for places
+    if answer["kind"] == "combobox":  # a search box, for schools or places
+        if re.search(r"school|universit|college", label, re.I):
+            return "Stanford University"
         return "California" if re.search(r"\bstate\b", label, re.I) else "San Francisco, California"
     if re.search(r"\byear$|how many|number of", label, re.I):
         return "2025"

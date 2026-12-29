@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from playwright.sync_api import sync_playwright
 
-from applybot.rehearse import Guard, is_read
+from applybot.rehearse import Guard, is_read, sample
 
 GRAPHQL = "https://jobs.ashbyhq.com/api/non-user-graphql"
 
@@ -207,3 +207,9 @@ def test_leaving_the_page_shows_a_stand_in(ashby):
     ashby.evaluate("() => { location.href = '/acme/confirmation?for=acme' }")
     ashby.wait_for_url("**/confirmation*")
     assert "Rehearsal" in ashby.locator("body").inner_text() and len(ashby.below) == 1
+
+
+def test_search_boxes_get_a_sample_that_exists():
+    box = dict(kind="combobox", options=[])
+    assert sample({**box, "label": "Which college or university do you attend?"}) == "Stanford University"
+    assert sample({**box, "label": "Location (City)"}) == "San Francisco, California"
