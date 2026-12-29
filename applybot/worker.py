@@ -200,6 +200,7 @@ class Worker:
 
     @staticmethod
     def _open(page, job: dict):
+        page.set_default_timeout(10000)  # a covered box must not hold everything up for long
         page.goto(job["apply_url"], wait_until="domcontentloaded", timeout=45000)
         # A closed posting can lead to the company's job list, which has boxes to type in but nothing to submit.
         button = page.get_by_role("button", name=form.SUBMIT)
@@ -366,7 +367,10 @@ class Worker:
 
     @staticmethod
     def _differs(f, a: dict) -> bool:
-        return f.kind != a["kind"] or f.options != a["options"] or f.help != a.get("help", f.help) or (f.required and not a["required"])
+        """Whether the question is no longer the one you approved. A list may gain and lose other choices: the years
+        offered for "End date" depend on "Start date"."""
+        chosen = as_list(a["value"]) if a["options"] and f.kind != "checkbox" else []
+        return f.kind != a["kind"] or bool(f.options) != bool(a["options"]) or not set(chosen) <= set(f.options) or f.help != a.get("help", f.help) or (f.required and not a["required"])
 
     def _again(self, job: dict, note: str) -> str:
         self.store.move(job["id"], "new", only_from=("approved",), as_of=job["updated_at"], note=_still(job, note),

@@ -149,7 +149,7 @@ FAR = 10 ** 6
 class Field:
     """One question as it appears on the page."""
     label: str
-    kind: str                      # text textarea date select combobox radio checkboxes checkbox buttons file
+    kind: str                      # text textarea number date select combobox radio checkboxes checkbox buttons file
     required: bool = False
     options: list[str] = field(default_factory=list)
     n: int = 0                     # which occurrence, when a label repeats
@@ -453,6 +453,8 @@ class Resolver:
         first = raw[0] if isinstance(raw, list) else raw
         if isinstance(first, bool):
             return "Yes" if first else "No"
+        if f.kind == "number" and not is_number(first):
+            return None
         if f.kind == "date" and not re.fullmatch(r"\d{4}-\d\d-\d\d", str(first)):
             return None
         return str(first)
@@ -1108,6 +1110,10 @@ def drop_job_dates(answers: list[Answer]) -> None:
                 a.value, a.source = None, "blank"
 
 
+def is_number(value) -> bool:
+    return re.fullmatch(r"-?\d+(\.\d+)?", str(value).strip()) is not None
+
+
 def missing(answers: list[dict]) -> list[dict]:
     return [a for a in answers if a["required"] and a["value"] in (None, "", [])]
 
@@ -1124,6 +1130,8 @@ def accept(answer: dict, value) -> str | list[str] | None:
         return None
     if answer["options"] and value not in answer["options"]:
         raise ValueError(f"{value!r} is not one of the choices for {answer['label']!r}")
+    if answer["kind"] == "number" and not is_number(value):
+        raise ValueError(f"{answer['label']!r} takes only a number, like 3.7")
     if answer["kind"] == "date":
         try:
             date.fromisoformat(value)

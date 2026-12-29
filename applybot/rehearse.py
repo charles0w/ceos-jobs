@@ -161,6 +161,8 @@ def sample(answer: dict):
         return answer["options"][:1]
     if answer["options"] or answer.get("offers"):
         return (answer["options"] or answer["offers"])[0]
+    if answer["kind"] == "number":
+        return "3"
     if answer["kind"] == "date":
         return "2027-06-01"
     if answer["kind"] == "combobox":  # a search box, for schools or places

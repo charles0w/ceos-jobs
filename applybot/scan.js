@@ -99,7 +99,7 @@
     }
     else if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list') push(el, label, 'combobox', must);
     else push(el, label, el.tagName === 'TEXTAREA' || el.isContentEditable ? 'textarea' :
-      el.type === 'date' || el.closest('.react-datepicker-wrapper,.ashby-application-form-input-date') ? 'date' : 'text', must);
+      el.type === 'date' || el.closest('.react-datepicker-wrapper,.ashby-application-form-input-date') ? 'date' : el.type === 'number' ? 'number' : 'text', must);
   }
   return out;
 }

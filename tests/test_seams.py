@@ -84,9 +84,7 @@ def test_your_choice_is_kept_when_the_list_changes_but_still_has_it(try_form, st
         site.pages["page.html"] = site.pages["page.html"].replace(
             "$('m').onclick = () => { shut();", "$('m').onclick = async () => { shut(); await new Promise(r => setTimeout(r, 900));")
     again = worker.submit(store.get(job["id"]))
-    assert again == ("new" if change == "one more choice" else "submitted")
-    if again == "new":
-        worker.prepare(store.get(job["id"]))
+    assert again == "submitted"
     got = answers(store.get(job["id"]), label)[0]
     assert got["value"] == "LinkedIn", f"you chose LinkedIn, now it says {got['value']!r} from {got['source']}"
 

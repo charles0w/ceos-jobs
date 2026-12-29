@@ -230,6 +230,7 @@ def _settle_search(page, f: Field, answer: dict, offers: list[str]) -> str:
             offers = offers or err.offers or []
     try:
         page.locator(f.selector).fill("")
+        page.keyboard.press("Escape")  # or its open list covers the next questions
     except Exception:
         pass  # check() says so if something is left in the box
     tried = answer["value"]
@@ -290,7 +291,7 @@ def as_date(text: str) -> date | None:
 
 def _put(page, f: Field, value) -> None:
     box = page.locator(f.selector)
-    if f.kind in ("text", "textarea"):
+    if f.kind in ("text", "textarea", "number"):
         box.fill(value)
     elif f.kind == "date":
         day = as_date(value)
@@ -389,7 +390,7 @@ def _match(texts: list[str], value: str, whole: bool, settled: bool = True, plac
 def _shown(page, f: Field) -> str | list[str]:
     """Read the control back. Trust what the page shows, not what we typed. Empty when it is blank."""
     box = page.locator(f.selector)
-    if f.kind in ("text", "textarea", "date"):
+    if f.kind in ("text", "textarea", "number", "date"):
         return box.evaluate("el => el.value ?? el.innerText").replace("\r\n", "\n").strip()
     if f.kind == "select":
         return box.evaluate("el => el.value && el.selectedOptions.length ? el.selectedOptions[0].textContent.trim() : ''")
@@ -413,6 +414,8 @@ def _holds(page, f: Field, value) -> bool:
     shown = _shown(page, f)
     if f.kind == "date":
         return as_date(value) is not None and as_date(shown) == as_date(value)
+    if f.kind == "number":
+        return shown != "" and float(shown) == float(value)
     if f.kind in ("text", "textarea"):
         if re.fullmatch(r"[\d\s()+.-]{7,}", value) and page.locator(f.selector).get_attribute("type") == "tel":
             return _same_phone(shown, value)

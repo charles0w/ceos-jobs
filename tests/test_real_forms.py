@@ -408,6 +408,35 @@ def test_an_employer_that_refuses_automated_applications_is_left_to_you(try_form
     assert try_form.prepared["status"] == status and (words in try_form.prepared["note"]) == (status == "yours")
 
 
+def test_a_box_for_numbers(try_form):
+    page = NAME + RESUME + field("GPA", '<input id="gpa" type="number" step="0.01">') + field("Months*", '<input id="m" type="number">') + BUTTON
+    job = try_form(page, Months="3")
+    assert {a["label"]: a["kind"] for a in job["answers"]}["Months"] == "number" and job["status"] == "submitted"
+    assert (try_form.sent()[0]["gpa"], try_form.sent()[0]["m"]) == ("3.8", "3")
+
+
+def test_an_unknown_school_does_not_leave_its_list_over_the_next_question(try_form):
+    """Greenhouse opens the whole list again when the box is emptied."""
+    page = NAME + RESUME + lookup("School*", "Elsewhere").replace("if ($('m').value.length < 3) return;", "") \
+        + '<style>.menu { position: fixed; inset: 0; background: white; }</style>' + field("GPA", '<input id="gpa">') + BUTTON
+    try_form(page, step=lambda job: None)
+    assert try_form.prepared["answers"][3]["value"] == "3.8" and "GPA" not in try_form.prepared["note"]
+
+
+YEARS = """<div class="field"><label for="a">Start date year</label><select id="a"></select></div>
+<div class="field"><label for="b">End date year</label><select id="b"></select></div><script>
+const list = (id, from, to) => { const old = $(id).value; $(id).innerHTML = '<option value="">Year</option>';
+  for (let y = from; y <= to; y++) $(id).add(new Option(y, y)); $(id).value = old; };
+const both = () => { const a = +$('a').value, b = +$('b').value; list('a', 2020, b || 2030); list('b', a || 2020, 2030); };
+both(); $('a').onchange = $('b').onchange = both;</script>"""
+
+
+def test_lists_that_depend_on_each_other(try_form, cfg):
+    cfg.profile["education"].update(start_year=2024, graduation_year=2028)
+    job = try_form(NAME + RESUME + YEARS + BUTTON)
+    assert job["status"] == "submitted" and (try_form.sent()[0]["a"], try_form.sent()[0]["b"]) == ("2024", "2028")
+
+
 CONSENTS = """<fieldset class="checkbox" id="qs"><legend>Topics*</legend><div><input type="checkbox" id="t1" name="q[]"><label for="t1">Imaging</label></div>
 <div><input type="checkbox" id="t2" name="q[]"><label for="t2">Proteins</label></div></fieldset>
 <div class="checkbox"><input type="checkbox" id="keep" name="retention" aria-required="false"><label for="keep">I agree to let Acme keep my data</label></div>
