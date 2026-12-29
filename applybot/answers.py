@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 
 NON_US = re.compile(
@@ -418,9 +418,12 @@ class Resolver:
                 raw = entry["answer"]
                 raw = raw.replace("{company}", self.company) if isinstance(raw, str) else raw
                 return made(self._fit(f, raw, every=True), "answers.yaml")
-        if consent or elsewhere or FOLLOW_UP.search(f.label.strip()):
+        if consent or FOLLOW_UP.search(f.label.strip()):
             return made(None, "blank")
         raw = self._known(f)
+        # "Full Name", and below it "What is your full name?". Fine when both lead to the same answer.
+        if elsewhere and self._known(replace(f, label=f.help)) != raw:
+            return made(None, "blank")
         a = made(self._fit(f, raw), "profile")
         if f.kind == "combobox" and not f.options and isinstance(raw, list) and a.value is not None:
             a.also = [str(other) for other in raw if str(other) != a.value]
@@ -570,17 +573,17 @@ class Resolver:
         location = ", ".join(str(x) for x in (city, state[0] if state else None) if x)
         for pattern, value in (
             (r"^(what is )?(your )?(legal )?first name( legal)?$|^given name$", first),
-            (r"^(what is )?(your )?(legal )?last name( legal)?$|^(surname|family name)$", last),
+            (r"^(what is )?(your )?(legal )?last name( legal)?$|^(legal )?(surname|family name)$", last),
             # Leaving preferred_name empty means you go by your first name.
             (what + r"preferred (first )?name$", who.get("preferred_name") or (first if f.required else None)),
-            (r"^(your )?(full )?name$|^what is your (full )?name$", full),
-            (r"^(your )?e-?mail( address)?$", who.get("email")),
-            (r"^(your )?(phone|mobile|cell)( phone)?( number)?$", who.get("phone")),
+            (r"^(your )?(full )?name$|^what is your (full )?name$|^full name first( name)?( and)? last( name)?$", full),
+            (r"^(what is )?(your )?e-?mail( address)?$", who.get("email")),
+            (r"^(what is )?(your )?(phone|mobile|cell)( phone)?( number)?$", who.get("phone")),
             (r"^(please provide )?(an? |the )?(link to )?(your )?linked ?in( profile| account)?( url| link| page)?$", who.get("linkedin")),
             (r"^(your )?git ?hub( profile| account)?( url| link| page)?$", who.get("github")),
             (r"^(personal |your )?(website|portfolio|website/portfolio|portfolio/website)( url| link)?$", who.get("website")),
             (r"^street( address)?$|^address (line )?1$|^street address line 1$", who.get("street")),
-            (what + r"((current |full |physical |mailing |current full )?address)$", address),
+            (what + r"((current |full |physical |mailing |current full |current mailing )?address)$", address),
             (r"^(your )?(git ?hub (or|and/or) (portfolio|website)|(portfolio|website) (or|and/or) git ?hub)( url| link| profile)?$",
              who.get("github") or who.get("website")),
             (what + r"(current )?city(/town)?$", city),
@@ -787,7 +790,7 @@ class Resolver:
                 r"are you (comfortable|ok|okay) with this( requirement| expectation)?)$", ask)):
             return self._on_site(ask, q)
         if not re.search(r"\bend\b|latest", q) and re.search(
-                r"earliest (available |possible )?start|available start date|^start date availability|when can you start( work\w*| (the |this |your )?internship)?$|"
+                r"earliest (available |possible |internship )?start|available start date|^start date availability|when can you start( work\w*| (the |this |your )?internship)?$|"
                 r"^please provide your date of availability$|"
                 r"^when is the earliest (date )?(that )?you (can|could|would want to|would be able to) start( work\w*| with us)*$|"
                 r"(when|what date).*\byou (be )?(available|able) to (start|begin)( work(ing)?)?$", ask):

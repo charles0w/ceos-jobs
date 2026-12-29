@@ -691,3 +691,16 @@ def test_two_things_in_one_box_are_asked(label):
 def test_plain_facts_in_other_words(label, options, want):
     profile = {**PROFILE, "identity": {**PROFILE["identity"], "github": "github.com/sam"}}
     assert ask(label, "select" if options else "text", options, profile=profile) == want
+
+
+@pytest.mark.parametrize("label, help, want", [
+    ("Full Name", "What is your full name?", "Sam Lee"), ("Email", "What is your email address?", "sam@example.com"),
+    ("Location", "Which office do you prefer?", None), ("Email", "Is this your school address?", None), ("Name", "Who referred you?", None)])
+def test_a_question_under_the_label_must_agree_with_it(label, help, want):
+    r = Resolver(PROFILE, [], {}, "Acme", "New York, NY")
+    assert r.answer(Field(label, "text", True, help=help)).value == want
+
+
+@pytest.mark.parametrize("label, want", [("Full Name (First Name & Last Name)", "Sam Lee"), ("Legal Surname", "Lee")])
+def test_names_in_other_words(label, want):
+    assert ask(label) == want
