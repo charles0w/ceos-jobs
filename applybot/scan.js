@@ -87,7 +87,7 @@
       }
       // Ashby puts its text-message consent inside the phone question. Say what is being asked.
       const about = el.type === 'radio' && box && box.querySelector('[class*=consent-description] [class*=consentBody]');
-      push(group, about ? `${strip(title(box))}: ${text(about).slice(0, 240)}` : title(box), el.type === 'radio' ? 'radio' : 'checkboxes', group.some(g => g.required || g.getAttribute('aria-required') === 'true') || markedRequired(box), names);
+      push(group, about ? `${strip(title(box))}: ${text(about)}` : title(box), el.type === 'radio' ? 'radio' : 'checkboxes', group.some(g => g.required || g.getAttribute('aria-required') === 'true') || markedRequired(box), names);
       continue;
     }
     if (!visible(el)) continue; // hidden trap fields are for bots; leave them alone
