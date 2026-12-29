@@ -518,11 +518,18 @@ def test_a_guessed_board_must_really_have_the_job(monkeypatch):
 def test_boards_behind_company_pages_are_learned_too(boards, store, monkeypatch):
     boards.pages["/feed"] = [row(url="https://hrt.example/jobs?gh_jid=77", company_name="HRT", terms=["Fall 2026"])]
     boards.pages["/greenhouse/wehrtyou"] = {"jobs": [gh(78)]}
-    monkeypatch.setattr(finder, "resolve_board",
-                        lambda link, company: links.greenhouse("wehrtyou", link.job_id) if link.job_id == "77" else link)
+    monkeypatch.setattr(finder, "find_board", lambda job_id, company: links.greenhouse("wehrtyou", job_id))
     assert boards.sweep() == 0  # finds the name
     assert boards.sweep() == 1  # reads the board
     assert store.list("new")[0]["company"] == "HRT"
+
+
+def test_a_busy_greenhouse_is_left_alone_while_learning_names(boards, store, monkeypatch):
+    boards.pages["/feed"] = [row(url=f"https://c{n}.example/jobs?gh_jid=7{n}", company_name=f"C{n}") for n in range(9)]
+    asked = []
+    monkeypatch.setattr(finder, "get", lambda url, etag: asked.append(url) or (429, {"Retry-After": "900"}, b""))
+    boards.sweep()
+    assert len(asked) == 1 and store.meta("pause_greenhouse") > time.time() + 800
 
 
 # -- links you give ------------------------------------------------------------

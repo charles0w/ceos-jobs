@@ -91,7 +91,8 @@ def from_feed(rows: list[dict], s: dict) -> list[dict]:
 
 # -- company boards ------------------------------------------------------------
 COUNTRIES = {"US": "United States", "CA": "Canada", "GB": "United Kingdom", "UK": "United Kingdom", "IE": "Ireland",
-             "DE": "Germany", "FR": "France", "IN": "India", "SG": "Singapore", "AU": "Australia", "JP": "Japan", "CN": "China", "HK": "Hong Kong",
+             "DE": "Germany", "FR": "France", "IN": "India", "SG": "Singapore", "AU": "Australia", "JP": "Japan",
+             "CN": "China", "HK": "Hong Kong",
              "IL": "Israel", "NL": "Netherlands", "CH": "Switzerland", "PL": "Poland", "ES": "Spain", "MX": "Mexico",
              "BR": "Brazil", "KR": "South Korea", "TW": "Taiwan", "SE": "Sweden", "DK": "Denmark", "BE": "Belgium"}
 
@@ -208,28 +209,38 @@ def from_board(ats: str, board: str, s: dict) -> list[dict]:
     return _pick_named(ats, board, read_board(ats, board)[0] or [], "", s)
 
 
-def resolve_board(link: links.Link, company: str) -> links.Link:
-    """Company pages that wrap Greenhouse hide the board name. Greenhouse itself tells which board a job is on."""
-    if link.ats != "greenhouse" or link.board:
-        return link
+def find_board(job_id: str, company: str) -> links.Link | None:
+    """The board a Greenhouse job is on. Network trouble goes to the caller."""
     names = []
-    try:
-        _, headers, _ = get(f"https://boards.greenhouse.io/embed/job_app?token={link.job_id}", None)
-        if m := re.search(r"[?&]for=([\w-]+)", headers.get("Location") or ""):
-            names.append(m[1].lower())
-    except TROUBLE:
-        pass
+    # Greenhouse redirects a bare job number to its board.
+    status, headers, _ = get(f"https://boards.greenhouse.io/embed/job_app?token={job_id}", None)
+    if status == 429 or status >= 500:
+        raise urllib.error.HTTPError("", status, "busy", headers, None)
+    if m := re.search(r"[?&]for=([\w-]+)", headers.get("Location") or ""):
+        names.append(m[1].lower())
     # A few companies turn that page off. Try the obvious names too. Every name is checked against the job.
     words = re.findall(r"[\w-]+", norm(company))
     names += [n for n in ("".join(words), "-".join(words), words[0] if words else "") if n]
     for name in dict.fromkeys(names):
         try:
-            job, _ = fetch(f"https://boards-api.greenhouse.io/v1/boards/{quote(name)}/jobs/{link.job_id}")
-            if isinstance(job, dict) and str(job.get("id")) == link.job_id:
-                return links.greenhouse(name, link.job_id, ".eu.greenhouse.io" in (job.get("absolute_url") or ""))
-        except TROUBLE:
+            job, _ = fetch(f"{_board_url('greenhouse', name)}/{job_id}")
+        except urllib.error.HTTPError as err:
+            if err.code != 404:
+                raise
             continue
-    return link
+        if isinstance(job, dict) and str(job.get("id")) == job_id:
+            return links.greenhouse(name, job_id, ".eu.greenhouse.io" in (job.get("absolute_url") or ""))
+    return None
+
+
+def resolve_board(link: links.Link, company: str) -> links.Link:
+    """Company pages that wrap Greenhouse hide the board name. Without it the bot cannot open the form."""
+    if link.ats != "greenhouse" or link.board:
+        return link
+    try:
+        return find_board(link.job_id, company) or link
+    except TROUBLE:
+        return link
 
 
 def describe(link: links.Link) -> dict | None:
@@ -390,8 +401,8 @@ def _check_board(store, row: dict, s: dict, log) -> int:
     """Read one board and queue what fits. Network and format errors go to the caller."""
     ats, board = row["ats"], row["board"]
     if row["probe"]:
-        link = resolve_board(links.Link(ats, None, row["probe"], "", ""), row["name"])
-        if not link.board:
+        link = find_board(row["probe"], row["name"])
+        if link is None:
             raise urllib.error.HTTPError("", 404, "no such board", None, None)
         with store.db() as db:
             db.execute("INSERT OR IGNORE INTO boards (ats, board, name) VALUES (?,?,?)", (ats, link.board, row["name"]))
