@@ -362,6 +362,7 @@ def test_rehearse_checks_the_link_and_the_report_folder_first(run, cfg, tmp_path
                                "then mark it submitted here.", would_send=[]), "did not keep the answer '4'.", "window"),
     (dict(result="new", note="The form changed after you approved. Please review again.", would_send=[]),
      "asks something more", "approved"),
+    (dict(result="submitted", note="", would_send=[]), "no application was seen", "It worked"),
 ])
 def test_rehearsal_result_is_in_plain_words(run, cfg, monkeypatch, tmp_path, change, hint, unwanted):
     from applybot import rehearse

@@ -202,6 +202,8 @@ def _why_it_ended(report: dict, link: str) -> str:
     if report.get("result") in ("new", "questions", "ready"):
         return ("After a sample answer, the form asks something more. Put your own answers to the marked questions in "
                 "answers.yaml, then try again.")
+    if report.get("result") in ("submitted", "check"):
+        return "The button was pressed, but no application was seen going out, so this form may not work with applybot."
     note = " ".join(s for s in re.split(r"(?<=\.) ", report["note"])
                     if not re.search("browser window|mark it submitted", s))
     if not note and links.parse(link).ats in links.ASSISTED:
