@@ -234,6 +234,26 @@ def everyone(value, **but):
     ("Are you currently enrolled in a bachelor's degree program with anticipated graduation between December 2027 and June 2028?",
      dict(citizen=Y, f1=Y, f1_brief=Y, green=N, uk=N, phd=N, minor=N)),
     ("Is your current GPA a 3.0 or above?", dict(citizen=Y, f1=Y, green=Y, minor=Y)),
+    # The list means the same in any order.
+    ("Are you a lawful permanent resident, refugee, asylee, or U.S. citizen?", everyone(Y, f1=N, f1_brief=ASK, uk=N)),
+    ("Are you a refugee, asylee, lawful permanent resident or citizen of the United States?", everyone(Y, f1=N, f1_brief=ASK, uk=N)),
+    ("Are you a protected individual as defined by 8 U.S.C. 1324b(a)(3) of U.S. law?", everyone(Y, f1=N, f1_brief=ASK, uk=N)),
+    # An open last choice can still make a yes, but never a no.
+    ("Are you a U.S. citizen, lawful permanent resident of the U.S., protected individual as defined by 8 U.S.C. 1324b(a)(3), or "
+     "eligible to obtain the required authorizations from the U.S. Department of State as required to conform to U.S. Government "
+     "space technology export regulations, including the International Traffic in Arms Regulations (ITAR)?",
+     everyone(Y, f1=ASK, f1_brief=ASK, uk=ASK)),
+    ("Are you a U.S. person or can you obtain an export authorization?", everyone(Y, f1=ASK, f1_brief=ASK, uk=ASK)),
+    *((q, everyone(Y, f1=ASK, f1_brief=ASK, uk=N)) for q in (
+        "Are you authorized to work in the US without CPT or OPT?",
+        "Are you eligible to work in the US outside of CPT/OPT?",
+        "Are you authorized to work in the US without the use of OPT or CPT?",
+        "Are you authorized to work in the US without employer assistance?",
+        "Are you authorized to work in the US without needing an H-1B?")),
+    ("Will you require sponsorship within the next 6 months?", everyone(N, f1=ASK, f1_brief=ASK, uk=Y)),
+    ("Do you need to renew your visa?", everyone(N, f1=ASK, f1_brief=ASK, uk=ASK)),
+    ("Will you require green card sponsorship?", everyone(N, f1=ASK, f1_brief=ASK, uk=ASK)),
+    ("Are you on a CPT/OPT/F1 visa?", dict(citizen=N, green=N, phd=N, minor=N)),
 ])
 def test_yes_no_for_everyone(label, want):
     check(label, want)
@@ -278,6 +298,63 @@ def test_yes_no_for_everyone(label, want):
     "If hired for this position, are you willing to self-relocate?",
     "Please acknowledge the following: all new hires come onsite for orientation. Are you able to meet this requirement?",
     "Will you graduate after the internship and start full-time?",
+    "Are you a non-U.S. person?",
+    "Are you a non U.S. person?",
+    "Are you considered a non-U.S. Person under ITAR?",
+    "Are you a U.S. person who is not a citizen?",
+    "Are you a U.S. citizen under 18?",
+    "Are you a protected individual under U.S. law?",
+    "Are you authorized to work in the US for the next 3 years?",
+    "Are you authorized to work in the US for at least 24 months?",
+    "Will you be authorized to work in the US in 2029?",
+    "Are you authorized to work on ITAR-controlled technology in the US?",
+    "Are you authorized to work in the United States on export-controlled projects?",
+    "Are you eligible to work on U.S. government contracts?",
+    "Are you authorized to work in the US as a contractor?",
+    "Are you currently employed in the US without work authorization?",
+    "Do you require sponsorship, or are you authorized to work in the US?",
+    "Do you have US work authorization or require sponsorship?",
+    "Do you have US work authorization, such as OPT or CPT?",
+    "Do you require visa sponsorship or relocation assistance?",
+    "Do you require visa sponsorship or any other assistance?",
+    "Do you require relocation assistance or sponsorship?",
+    "Do you require sponsorship or any workplace accommodations?",
+    "Do you require support or sponsorship?",
+    "Do you need sponsorship for housing in the US?",
+    "Are you at least 18 years of age and able to lift 50 pounds?",
+    "Are you at least 18 years old with a valid driver's license?",
+    "Are you at least 18 years old and have a high school diploma?",
+    "Are you 18 years or older and enrolled in a PhD program?",
+    "Are you at least 18 years of age and a resident of California?",
+    "Are you at least 18 or at least 21 years old?",
+    "Are you able to work onsite, including night shifts?",
+    "Are you able to work on-site 7 days a week?",
+    "Are you willing to work onsite at least 5 days a week?",
+    "Are you willing to work onsite or only remote?",
+    "Do you prefer remote or are you open to in-person work?",
+    "Are you comfortable working on-site in a facility with hazardous chemicals?",
+    "Are you able to work on-site in Houston with your own transportation?",
+    "Are you able to work onsite starting January 5?",
+    "Are you able to work onsite immediately?",
+    "Are you comfortable working from the office in Bangalore?",
+    "Are you willing to work from our London office?",
+    "Are you willing to work from our Nairobi office?",
+    "This role requires night shifts onsite. Are you able to meet this requirement?",
+    "Are you willing to relocate to Edinburgh?",
+    "Are you willing to relocate now?",
+    "Are you willing to relocate outside the US?",
+    "Are you open to relocating our office?",
+    "Are you able to work onsite every day?",
+    "Are you willing to relocate or work remotely?",
+    "Do you have experience working with refugees in the US?",
+    "Do you have experience working with veterans?",
+    "Have you worked with veterans before?",
+    "Do you have experience teaching students with a disability?",
+    "Do you live with a person with a disability?",
+    "Are you related to a veteran?",
+    "Are you a veteran developer?",
+    "Do you speak to Hispanic customers?",
+    "Is your current GPA at least 3.0 in your computer science courses?",
     "Did a recruiter ask about your disability accommodations at your last job in 2020 when you were employed by us as an intern?",
 ])
 def test_nobody_is_answered(label):
@@ -313,6 +390,11 @@ def test_nobody_is_answered(label):
     "What city and state is the college/university located in?",
     "If you're a current student please outline the program and expected year of graduation.",
     "Legal Name (if different than above)",
+    "Highest degree currently held",
+    "GPA in %",
+    "Percentage GPA",
+    "GPA / 100",
+    "GPA out of 4.3",
     "Desired start date",
 ])
 def test_text_boxes_nobody_should_fill(label):
@@ -329,6 +411,7 @@ EMPLOYER = ["I am authorized to work in the United States for any employer",
             "I am authorized to work in the United States for my present employer only",
             "I require sponsorship to work in the United States", "I am not authorized to work in the United States",
             "My status to work in the United States is unknown"]
+ATTAINED = ["High School Diploma", "Some College", "Associate's Degree", "Bachelor's Degree", "Master's Degree", "PhD"]
 FOREIGN = ["Yes-I hold a temporary visa status that expires, and I will require sponsorship now or in the future",
            "No-I hold a visa status that provides work authorization and will never require sponsorship",
            "N/A-I am a US citizen or US Resident (Green Card holder)"]
@@ -367,6 +450,12 @@ FOREIGN = ["Yes-I hold a temporary visa status that expires, and I will require 
     ("Current Level of Education", ["Some College", "Pursuing Bachelors degree", "Bachelors Degree", "Masters Degree"],
      everyone(1, phd=ASK)),
     ("What state and country do you currently reside in?", ["United States", "United Kingdom", "USA-CA"], {}),
+    # Someone still studying does not hold the degree yet.
+    *((q, ATTAINED, {}) for q in (
+        "What is the highest level of education you currently hold?", "What is the highest degree you currently have?",
+        "What is your current level of education?", "What degree do you currently hold?",
+        "What degree will you pursue after your internship?")),
+    ("Are you authorized to work in the US?", ["Yes, authorized for at least 3 years", "No"], dict(uk=1)),
     ("When do you expect to graduate with your PhD?", ["2028", "2029", "2030"], dict(phd=2)),
     ("What degree are you currently pursuing?", ["Undergraduate", "Master's", "PhD", "Other"], everyone(0, phd=2)),
     ("What is your highest level of education completed?", ["High School Diploma/GED", "Bachelors Degree", "PHD"], {}),
@@ -421,6 +510,21 @@ def test_relocation_no_means_the_job_is_elsewhere():
     check(q, dict(citizen=Y, f1=N, minor=N), there, location="Austin, TX")
 
 
+@pytest.mark.parametrize("place", ["São Paulo", "Zürich", "Montréal, QC", "Kraków", "Edinburgh", "Nairobi", "New York, NY; London",
+                                   "New York, NY, London", "New York, NY; Edinburgh", "Remote", ""])
+def test_moving_is_agreed_to_only_within_the_us(place):
+    check("Are you willing to relocate?", {}, location=place)
+    check("Are you able to work onsite?", {}, location=place)
+    check("Are you authorized to work in the country where this job is located?", {}, location=place)
+
+
+def test_sponsor_names_are_not_mistaken_for_conditions():
+    check("Will you require Gelber Group to sponsor you for a visa now or in the future?", everyone(N, f1=Y, f1_brief=Y, uk=Y))
+    check("Are you authorized to work in the United States for Torc Robotics?", everyone(Y, uk=N))
+    # Every Word Is Capitalized here, so capitals say nothing.
+    check("Do You Require Sponsorship For Housing In The US?", {})
+
+
 def test_agreeing_with_one_company_is_not_agreeing_with_the_next():
     saved = {"*|privacy policy": "yes", "acme|privacy policy": "yes"}
     assert ask("Privacy Policy", "checkbox", saved=saved) == "yes"
@@ -441,6 +545,8 @@ def test_office_abroad_or_unknown_is_asked():
     ("SF", True), ("NYC", True), ("Austin, Texas", True), ("Albuquerque, New Mexico", True), ("New York, NY; London, UK", None),
     ("London or New York", None), ("Bengaluru, IN", None), ("Tel Aviv, IL", None), ("Toronto, CA", None), ("Ontario, CA", True),
     ("Milan, Italy", False), ("Zug", False), ("Tbilisi, Georgia", None),
+    ("São Paulo", False), ("Zürich", False), ("Kraków", False), ("New York, NY, London", None), ("Paris, TX", True),
+    ("Austin", True),
 ])
 def test_where_a_job_is(place, want):
     assert is_us(place) is want
