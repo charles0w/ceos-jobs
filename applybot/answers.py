@@ -40,7 +40,7 @@ NAMES_US = re.compile(r"(?<!with )(?<!for )(?<!join )(?<!about )(?<!contact )\bU
 STATEMENT = re.compile(
     r"\b(i|you|(?<!select )and|to)( also| hereby| further| must)* (certify|attest|acknowledge|agree|consent|confirm|authorize|"
     r"understand|declare|affirm|accept|have read|am aware)\b|\b(by|before) (typing|signing|submitting|checking|clicking|selecting)\b|"
-    r"\bsignature\b|\backnowledge?ment\b|\bgranted solely\b", re.I)
+    r"\bsignature\b|\backnowledge?ment\b|\bplease acknowledge\b|\bgranted solely\b", re.I)
 # "If yes, ..." and "Other: ..." depend on an answer elsewhere on the form.
 FOLLOW_UP = re.compile(
     r"^(if (yes|no|not|so|other|applicable|selected|under|the answer|your answer|[\"“']|you (are under|selected|select|answered|"
@@ -423,8 +423,8 @@ class Resolver:
         if has(what + r"((full |complete )?legal name|full legal name)\b(?! (first|last))") and not has(r"\b(first|last|agree)\b"):
             return who.get("legal_name") or (None if has(r"\bid\b|appears|passport|middle") else full)
         lives = r"(currently |presently )?(reside|live|located|based|living|residing)"
-        if len(q.split()) <= 16 and not has(r"permanent|citizen|nationality|authori|\bwill\b|during|includ(?!e your)|\bany\b|\bwork\b|\bjob\b|\brole\b|following"):
-            if has(rf"^(please )?(select|provide|which|what|in (which|what)|where)\b.*\bcountry\b.*{lives}") \
+        if len(q.split()) <= 16 and not has(r"permanent|citizen|nationality|authori|college|university|school|company|\bwill\b|during|includ(?!e your)|\bany\b|\bwork\b|\bjob\b|\brole\b|following"):
+            if has(rf"^(please )?(select|provide|which|what|in (which|what)|where)\b.*\bcountry\b.*{lives}") and not has(r"\bstate|city") \
                     or has(r"^(current )?country( of residence)?$"):
                 return self._country(who)
             if has(rf"\b(state|state or province|state/province|state/region)\b.*{lives}") and not has(r"city|country"):
@@ -502,13 +502,13 @@ class Resolver:
         degree_words = r"\bdegree\b|level of (education|study|schooling)|education level|academic level"
         if has(degree_words) and has(r"pursu|toward|in progress|\bcurrent|enrolled|^degree( type| level)?$") \
                 and not has(r"\bdate|\byear|\bwhen\b|\bgpa\b|field|major|discipline|graduat|completion|school|required"):
-            if hit := choose(f.options, edu.get("degree"), f.label) if f.options else None:
-                return hit
             if not f.options:
                 return edu.get("degree") if short or has(r"^what (degree|level)") else None
             hits = [o for o in f.options if levels(o) == {mine}
                     and not re.search(r"received|completed|obtained|earned|conferred|graduated", plain(o))]
-            return hits[0] if len(hits) == 1 else None
+            # "Bachelor's degree" beside "Pursuing a bachelor's degree" means a finished one.
+            hits = [o for o in hits if re.search(r"pursuing|in progress|current|candidate|enrolled", plain(o))] or hits
+            return hits[0] if len(hits) == 1 else choose(hits, edu.get("degree"))
         if named - {mine} and named:
             return None
 
@@ -546,7 +546,9 @@ class Resolver:
         if number is None or scale is None or number > scale:
             return None
         ranges = {o: r for o in f.options if (r := grade_range(o, scale))}
-        if scale != 4 and max((r[1] for r in ranges.values() if r[1] < FAR), default=0) != scale:
+        # A list may also cover 5-point schools, but "80 - 89" is another scale altogether.
+        top = max((end for r in ranges.values() for end in r if end < FAR), default=0)
+        if top > 5 if scale == 4 else top != scale:
             return None
         hits = [o for o, (low, high) in ranges.items() if low <= number <= high]
         return hits[0] if len(hits) == 1 else None
@@ -607,7 +609,7 @@ class Resolver:
         if f.options:
             exact = as_list(edu.get("graduation")) + [edu.get("graduation_month"), edu.get("graduation_year")]
             return choose(f.options, [x for x in exact if x]) or in_span(f.options, when)
-        if has(r"mm ?/ ?dd|dd ?/ ?mm|\bday\b"):
+        if has(r"mm ?/ ?dd|dd ?/ ?mm|\bday\b|\band\b(?! (year|month)\b)"):
             return None
         if has(r"mm ?/ ?yy"):
             return f"{(when - 1) % 12 + 1:02d}/{(when - 1) // 12}" if when else None
@@ -662,7 +664,7 @@ class Resolver:
         if not re.search(r"\b(willing|open|able|willingness)\b", ask) or OPEN_QUESTION.search(ask) or is_us(self.location) is False \
                 or NON_US.search(ask) or re.search(
                     r"\b(not|unable|without|assist\w*|expenses?|stipend|cost|immediately|abroad|international\w*|full-time position|after|"
-                    r"on your own|hours|travel)\b", re.sub(r"\bif (you are |youre |you're )?not\b[^,)]*", "", ask)) \
+                    r"on your own|self|hours|travel)\b", re.sub(r"\bif (you are |youre |you're )?not\b[^,)]*", "", ask)) \
                 or re.search(r"\band\b(?! able)", re.sub(r"and/or", "or", ask)):
             return None
         if go:
@@ -746,9 +748,8 @@ class Resolver:
         if place := re.search(r"\b(?:work|working|employment|employed)(?: \w+)? in (?!the U|U\.?S|America)(?:the )?([A-Z]\w+)", f.label):
             if place[1] not in ("United", "US", "USA", "America"):
                 return None
-        # "(H-1B, TN in the US)" is an example. "The country you are applying to" is the real question.
-        named = NAMES_US.search(re.sub(r"\((?=e\.?g|i\.?e|for example)[^)]*\)", "", text)) \
-            and not re.search(r"\bcountry (to|in|for)? ?(which|where)|\b(country|location) (where|of|you)\b|this country", f.label, re.I)
+        # "TN in the US" may only be an example. "The country you are applying to" is the real question.
+        named = NAMES_US.search(text) and not re.search(r"\b(the|this|that) ([\w ]+/ ?)?(country|location)\b", f.label, re.I)
         if not named and is_us(self.location) is not True:
             return None
         ask = main_question(f.label) or ""
@@ -779,13 +780,13 @@ class Resolver:
         if has(r"\bcpt\b|\bopt\b") and not has(r"sponsor|immigration"):
             return False if citizen or green else None
         if has(r"sponsor|\bvisa\b|immigration(?! law)"):
-            later = has(r"future|at any (point|time)|\bever\b|eventually|continue")
+            later = has(r"future|any ?(point|time)|\bever\b|eventually|continue|after|later|within the next")
             today = has(r"\bnow\b|current(ly)?\b|immediate|to begin|to start|at this time|present(ly)?\b|this (summer|internship)")
             if has(r"without.*(sponsor|visa|immigration)"):
                 if sponsor is False:
                     return authorized
                 return False if sponsor and authorized is not None and (later or now) else None
-            if not has(r"requir|\bneed|seek") or has(r"new h-?1b|authori[sz]ed to work .*\bor (would|will|do)\b"):
+            if not has(r"requir|\bneed|seek") or has(r"proof|documentary|\bnever\b|new h-?1b|authori[sz]ed to work .*\bor (would|will|do)\b"):
                 return None
             if sponsor is False:
                 return False
@@ -796,7 +797,7 @@ class Resolver:
                 return True
             if today:
                 return None if now is False and has(r"\bopt\b|\bcpt\b|\bf-?1\b") else now
-            return True if now or has(r"^will you|, will you") and not has(r"\bintern") else None
+            return True if now else None
         if has(r"\bu\.?s\.? persons?\b|refugee|asylee|protected individual"):
             return person
         if has(r"citizen|permanent resident|green ?card"):
@@ -818,7 +819,7 @@ class Resolver:
         if authorized is False:
             return None if has(r"\bor\b|proof|provide") else False
         # A student or visa holder may work here, but not for anyone, forever, or full time without limits.
-        if sponsor is not False and has(r"\b(any|all)\b.*employer|restrict|limit|permanent|indefinite|full[- ]time|future|any (us|company)"):
+        if sponsor is not False and has(r"\b(any|all)\b.*employer|restrict|limit|permanent|indefinite|full[- ]time|(long|on)[- ](term|going)|future|any (us|company)"):
             return None
         return None if has(r"current employer|present employer|citizenship") else authorized
 

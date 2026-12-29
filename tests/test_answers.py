@@ -199,6 +199,9 @@ def everyone(value, **but):
      everyone(N, f1=ASK, f1_brief=ASK, uk=Y)),
     ("Would you require visa sponsorship at any time in the future?", everyone(N, f1=Y, f1_brief=Y, uk=Y)),
     ("Do you require sponsorship for employment visa status?", everyone(N, f1=ASK, f1_brief=ASK, uk=Y)),
+    ("Will you now or anytime after graduation require sponsorship for a work visa in the US?", everyone(N, f1=Y, f1_brief=Y, uk=Y)),
+    ("Will you require visa sponsorship to work for Acme?", everyone(N, f1=ASK, f1_brief=ASK, uk=Y)),
+    ("Are you currently eligible to work in the US on a long term basis?", everyone(Y, f1=ASK, f1_brief=ASK, uk=N)),
     ("Are you authorized to work in the United States without sponsorship?", everyone(Y, f1=ASK, f1_brief=ASK, uk=N)),
     ("Are you legally authorized to work in the United States without requiring current or future employer sponsorship?",
      everyone(Y, f1=N, f1_brief=N, uk=N)),
@@ -247,6 +250,9 @@ def test_yes_no_for_everyone(label, want):
     "Do you have 18 years of experience?",
     "Are you currently a student at an accredited university studying nursing?",
     "Is your eligibility based on a work visa?",
+    "Can you provide documentary proof today that you will never require sponsorship from Acme?",
+    "If hired for this position, are you willing to self-relocate?",
+    "Please acknowledge the following: all new hires come onsite for orientation. Are you able to meet this requirement?",
     "Will you graduate after the internship and start full-time?",
     "Did a recruiter ask about your disability accommodations at your last job in 2020 when you were employed by us as an intern?",
 ])
@@ -270,6 +276,8 @@ def test_nobody_is_answered(label):
     "Please include where you will be located during the internship (city, state).",
     "Please include your earliest start date and latest end date.",
     "What is your permanent address?",
+    "What city and state is the college/university located in?",
+    "If you're a current student please outline the program and expected year of graduation.",
     "Legal Name (if different than above)",
     "Desired start date",
 ])
@@ -316,6 +324,10 @@ FOREIGN = ["Yes-I hold a temporary visa status that expires, and I will require 
      dict(citizen=2, f1=0, f1_brief=0)),
     ("What is your anticipated graduation year?", ["2026 & earlier", "2027", "2028", "2029+", "Already graduated"],
      dict(citizen=2, f1=1, f1_brief=1, green=3, uk=1, phd=3, minor=3)),
+    ("Please list your current cumulative GPA.", ["0-09", "10-19", "80 - 89", "90 - 100"], {}),
+    ("Current Level of Education", ["Some College", "Pursuing Bachelors degree", "Bachelors Degree", "Masters Degree"],
+     everyone(1, phd=ASK)),
+    ("What state and country do you currently reside in?", ["United States", "United Kingdom", "USA-CA"], {}),
     ("When do you expect to graduate with your PhD?", ["2028", "2029", "2030"], dict(phd=2)),
     ("What degree are you currently pursuing?", ["Undergraduate", "Master's", "PhD", "Other"], everyone(0, phd=2)),
     ("What is your highest level of education completed?", ["High School Diploma/GED", "Bachelors Degree", "PHD"], {}),
@@ -370,6 +382,8 @@ def test_office_abroad_or_unknown_is_asked():
         check("Will you now or in the future require sponsorship?", {}, location=where)
     q = "Do you require visa sponsorship (e.g. H-1B in the US) to work in the country to which you are applying?"
     check(q, {}, location="London, UK")
+    check("Will you require sponsorship in the country specified for this position? For example, in the U.S. an H-1B.", {},
+          location="London, UK")
     assert ask("Are you authorized to work for US?", "select", YN, location="London, UK") is None
 
 
