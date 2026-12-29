@@ -121,6 +121,62 @@ def test_waits_for_another_program_holding_the_file(store):
     assert store.move(job_id, "ready")
 
 
+def test_the_worker_waits_as_long_as_it_takes(store, monkeypatch, capsys):
+    """Giving up would end the program, or lose that an application was sent."""
+    from applybot import finder
+    monkeypatch.setattr("applybot.store.TRY", 0.05)
+    job_id = put(store)
+    store.move(job_id, "submitting")
+    other = sqlite3.connect(store.path, check_same_thread=False, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    threading.Timer(1, lambda: other.execute("COMMIT")).start()
+    assert store.move(job_id, "submitted", submitted_at=1.0)
+    assert store.get(job_id)["status"] == "submitted"
+    assert capsys.readouterr().out.count("Another program") == 1  # says so, once
+    other.execute("BEGIN IMMEDIATE")
+    threading.Timer(0.5, lambda: other.execute("COMMIT")).start()
+    finder.sweep(store, dict(feed_minutes=1e9, watch_minutes=30, watch={}))
+
+
+def test_a_web_page_does_not_wait_forever(store, monkeypatch):
+    monkeypatch.setattr("applybot.store.TRY", 0.05)
+    job_id = put(store)
+    other = sqlite3.connect(store.path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    with store.patience(0.2), pytest.raises(sqlite3.OperationalError):
+        store.move(job_id, "ready")
+    other.execute("COMMIT")
+    assert store.move(job_id, "ready")
+
+
+def test_starting_while_another_program_holds_the_file(store, monkeypatch):
+    monkeypatch.setattr("applybot.store.TRY", 0.05)
+    other = sqlite3.connect(store.path, check_same_thread=False, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    threading.Timer(0.5, lambda: other.execute("COMMIT")).start()
+    assert Store(store.path).counts() == {}
+
+
+def test_other_trouble_is_not_waited_for(store):
+    with pytest.raises(sqlite3.OperationalError), store.db(write=True) as db:
+        db.execute("SELECT * FROM nothing")
+
+
+def test_an_approval_given_while_the_old_one_was_being_filled_in_is_not_used(store):
+    """The worker fills in the answers it was handed. If you stop, correct and approve again meanwhile,
+    what stands in the browser window is not what you approved."""
+    job_id = put(store)
+    store.move(job_id, "approved", answers=[{"value": "old"}], approved_hash="a")
+    assert store.next("approved")["answers"] == [{"value": "old"}]
+    store.move(job_id, "ready", as_of=store.get(job_id)["updated_at"], approved_hash=None)
+    store.move(job_id, "approved", as_of=store.get(job_id)["updated_at"], answers=[{"value": "new"}], approved_hash="b")
+    for to in ("submitting", "yours", "failed", "new"):
+        assert not store.move(job_id, to, only_from=("approved", "submitting"))
+    assert store.next("approved")["answers"] == [{"value": "new"}]
+    assert store.move(job_id, "submitting", only_from=("approved",))
+    assert store.move(job_id, "submitted")
+
+
 def test_brief_list_leaves_out_the_answers(store):
     store.move(put(store), "ready", answers=[{"a": 1}])
     assert store.list("ready")[0]["answers"] == [{"a": 1}]

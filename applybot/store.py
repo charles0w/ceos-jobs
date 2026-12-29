@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,6 +32,7 @@ CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status);
 CREATE TABLE IF NOT EXISTS saved (scope TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+TRY = 1  # seconds between looks at a file that another program holds
 
 
 def file_hash(path: str | Path) -> str:
@@ -45,21 +48,51 @@ def plan_hash(answers: list[dict], resume_hash: str) -> str:
 class Store:
     def __init__(self, path: Path):
         self.path = path
+        self.local = threading.local()  # how long this thread waits for another program
+        self.handed_out: dict[int, float] = {}  # approved jobs the worker took, and as of when
         path.touch(mode=0o600)  # private before anything is written; SQLite's side files copy this
         path.chmod(0o600)
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA)
+        with self.db(write=True) as db:
+            for statement in SCHEMA.split(";"):
+                db.execute(statement)
 
     @contextmanager
-    def db(self):
-        conn = sqlite3.connect(self.path, timeout=15)
+    def db(self, write: bool = False):
+        conn = sqlite3.connect(self.path, timeout=TRY if write else 15, isolation_level=None)
         conn.row_factory = sqlite3.Row
         try:
+            if write:
+                self._wait_for_turn(conn)
             with conn:
                 yield conn
         finally:
             conn.close()
+
+    def _wait_for_turn(self, conn) -> None:
+        """Wait while another program is writing. The worker waits as long as it takes: giving up
+        would end it, or lose that an application was sent."""
+        give_up, told = time.monotonic() + getattr(self.local, "wait", math.inf), False
+        while True:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as err:
+                if err.sqlite_errorcode & 0xff != sqlite3.SQLITE_BUSY or time.monotonic() >= give_up:
+                    raise
+            if not told:
+                print(f"Another program is using {self.path}. Waiting for it to finish.")
+                told = True
+
+    @contextmanager
+    def patience(self, seconds: float):
+        """Inside this block, a write gives up after `seconds`. For a person who is waiting for a page."""
+        self.local.wait = seconds
+        try:
+            yield
+        finally:
+            del self.local.wait
 
     @staticmethod
     def _job(row) -> dict | None:
@@ -73,7 +106,7 @@ class Store:
             location: str | None = "", posted_at: float | None = None) -> int | None:
         """Queue a job. Returns None when it is already known."""
         now = time.time()
-        with self.db() as db:
+        with self.db(write=True) as db:
             cur = db.execute(
                 "INSERT INTO jobs (key, ats, board, job_id, company, title, location, url, apply_url,"
                 " source, posted_at, found_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
@@ -90,8 +123,8 @@ class Store:
         with self.db() as db:
             return self._job(db.execute("SELECT * FROM jobs WHERE key=?", (key,)).fetchone())
 
-    def list(self, *statuses: str, limit: int = 200, brief: bool = False) -> list[dict]:
-        """`brief` leaves out the answers, which are most of the size."""
+    def list(self, *statuses: str, limit: int = -1, brief: bool = False) -> list[dict]:
+        """Newest first, all of them unless `limit` says otherwise. `brief` leaves out the answers, which are most of the size."""
         marks = ",".join("?" * len(statuses))
         columns = "id, company, title, location, status, note" if brief else "*"
         with self.db() as db:
@@ -106,15 +139,20 @@ class Store:
     def next(self, status: str) -> dict | None:
         """Links you pasted come first, then the newest postings."""
         with self.db() as db:
-            return self._job(db.execute(
+            job = self._job(db.execute(
                 "SELECT * FROM jobs WHERE status=? ORDER BY source='you' DESC, COALESCE(posted_at, found_at) DESC"
                 " LIMIT 1", (status,)).fetchone())
+        if job and status == "approved":
+            self.handed_out[job["id"]] = job["updated_at"]
+        return job
 
     def move(self, job_id: int, to: str, *, only_from: tuple[str, ...] | None = None,
              as_of: float | None = None, **fields) -> bool:
         """Change status in one atomic step. False when the job was no longer where we thought.
 
-        `as_of` is the `updated_at` of the copy you worked from. It also refuses when anything changed since."""
+        `as_of` is the `updated_at` of the copy you worked from. It also refuses when anything changed since.
+        Without it, an approved job must still be the copy that `next` handed out: the worker may be filling in
+        answers that you stopped, corrected and approved again in the meantime."""
         fields = {**fields, "status": to}
         if "answers" in fields:
             fields["answers"] = json.dumps(fields["answers"])
@@ -127,7 +165,10 @@ class Store:
         if as_of is not None:
             where += " AND updated_at=?"
             args.append(as_of)
-        with self.db() as db:
+        elif job_id in self.handed_out:
+            where += " AND (status!='approved' OR updated_at=?)"
+            args.append(self.handed_out[job_id])
+        with self.db(write=True) as db:
             return db.execute(f"UPDATE jobs SET {sets} WHERE {where}", args).rowcount == 1
 
     def count_since(self, column: str, since: float) -> int:
@@ -148,11 +189,11 @@ class Store:
             return {r["scope"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM saved")}
 
     def save_answer(self, scope: str, value) -> None:
-        with self.db() as db:
+        with self.db(write=True) as db:
             db.execute("INSERT OR REPLACE INTO saved VALUES (?,?)", (scope, json.dumps(value)))
 
     def forget(self, *scopes: str) -> None:
-        with self.db() as db:
+        with self.db(write=True) as db:
             db.executemany("DELETE FROM saved WHERE scope=?", [(s,) for s in scopes])
 
     def meta(self, name: str, default=None):
@@ -161,5 +202,5 @@ class Store:
         return json.loads(row["value"]) if row else default
 
     def set_meta(self, name: str, value) -> None:
-        with self.db() as db:
+        with self.db(write=True) as db:
             db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (name, json.dumps(value)))
