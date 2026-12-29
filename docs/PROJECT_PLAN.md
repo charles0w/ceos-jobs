@@ -1,5 +1,7 @@
 # Jobs — Project Plan
 
+> **Design note, not a guide.** Part of the author's plan for a larger project. See the [README](../README.md) for what is built.
+
 The phased build plan for **Jobs**, the personal AI recruitment agent that lives in the `ceos-jobs`
 repo and reports into the CEO's Enterprise fleet dashboard (`ceos-enterprise`).
 
