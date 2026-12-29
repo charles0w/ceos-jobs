@@ -1,23 +1,28 @@
 # What to look for.
 term: Summer 2027
-categories: [Software, AI/ML/Data, Quant]
-degree: Bachelor's
+unknown_season: true       # keep jobs whose season nobody states (about a third of the feed). false drops them
+categories: [Software, AI/ML/Data, Quant]   # also: Hardware, Product
+degree: Bachelor's         # or Master's, PhD, MBA. Jobs that ask only for other degrees are left out
 us_only: true
 max_age_days: 2            # ignore older postings when finding jobs automatically
 title_include: ""          # optional regular expression a title must match
-title_exclude: "ph\\.?d|mba|master'?s only"
-skip_companies: []
+title_exclude: ""          # optional regular expression a title must not match, like "manager|marketing"
+skip_companies: []         # their names, as the feed or their own job page writes them
 already_applied: []        # links to jobs you applied to before using this, so they are never queued
 
-# Company boards checked directly, which finds jobs hours before the shared feed does.
-# Use the name in the board's link: job-boards.greenhouse.io/<name>, jobs.ashbyhq.com/<name>.
+# Where to look. The shared feed lists a job a few hours after the employer posts it. The company boards
+# its links name (about 1,100) are also checked directly, which finds their new jobs within minutes.
+feed_url: https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json
+feed_minutes: 10
+watch_feed_boards: true
+feed_boards_minutes: 15
+
+# Companies the feed does not know. They are checked first, and more often.
+# Use the name in the board's link, or paste the link: job-boards.greenhouse.io/<name>, jobs.ashbyhq.com/<name>.
 watch:
   greenhouse: []
   ashby: []
   lever: []
-
-feed_url: https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json
-feed_minutes: 30
 watch_minutes: 10
 
 # Limits.
