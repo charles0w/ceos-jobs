@@ -18,9 +18,12 @@ BOARDS = ("greenhouse", "ashby", "lever")
 YES_NO = {"work": ("us_authorized", "us_citizen", "needs_sponsorship", "over_18"),
           "availability": ("relocate", "in_person")}
 RESUME_TYPES = (".pdf", ".doc", ".docx", ".txt", ".rtf")
+# Codes a terminal adds for keys like the arrows, and half characters. You can't see them, but a form would get them.
+STRAY = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 # What the shared feed uses. Anything else would silently find nothing.
 FEED = {"categories": ("Software", "AI/ML/Data", "Quant", "Hardware", "Product"),
         "degree": ("Associate's", "Bachelor's", "Master's", "PhD", "MBA")}
+TERM = re.compile(r"(spring|summer|fall|autumn|winter)\s+(20\d\d)", re.I)
 # How the person started us, so the commands we suggest work when pasted.
 COMMAND = "uv run applybot" if os.environ.get("UV_RUN_RECURSION_DEPTH") else "applybot"
 
@@ -71,12 +74,18 @@ def init(source: Path | None = None, profile: str | None = None) -> list[str]:
         target = root / name
         if target.exists():
             continue
-        if name == "profile.yaml" and profile is not None:
-            target.write_text(profile, encoding="utf-8")
-        else:
-            given = source / name if source else None
-            shutil.copyfile(given if given and given.exists() else TEMPLATES / name, target)
-        target.chmod(0o600)
+        # Written under another name first, so a full disk can't leave half a file that looks finished.
+        part = root / f"{name}.part"
+        try:
+            if name == "profile.yaml" and profile is not None:
+                part.write_text(profile, encoding="utf-8")
+            else:
+                given = source / name if source else None
+                shutil.copyfile(given if given and given.exists() else TEMPLATES / name, part)
+            part.chmod(0o600)
+            part.replace(target)
+        finally:
+            part.unlink(missing_ok=True)
         made.append(name)
     return made
 
@@ -121,21 +130,24 @@ def load() -> Config:
     defaults = yaml.safe_load((TEMPLATES / "settings.yaml").read_text(encoding="utf-8"))
     wrong: list[str] = []
     for name, data in zip(FILES, (profile, answers, settings)):
-        _curly(name, data, wrong)
+        _typing(name, data, wrong)
     cfg = Config(root, _profile(profile, wrong), _answers(answers, wrong), _settings(settings, defaults, wrong))
     if wrong:
         raise ConfigError(listed(wrong))
     return cfg
 
 
-def _curly(where: str, data, wrong: list[str]) -> None:
-    """Word processors turn "quotes" into curly ones, which YAML would keep as part of the answer."""
+def _typing(where: str, data, wrong: list[str]) -> None:
+    """Characters that would end up in an answer by accident, anywhere in the file."""
     if isinstance(data, dict):
         for key, value in data.items():
-            _curly(f"{where}: {key}", value, wrong)
+            _typing(f"{where}: {key}", value, wrong)
     elif isinstance(data, list):
         for value in data:
-            _curly(where, value, wrong)
+            _typing(where, value, wrong)
+    elif isinstance(data, str) and STRAY.search(data):
+        wrong.append(f"{where} has a character you can't see, perhaps from an arrow key. Type it again: {data!r}")
+    # Word processors turn "quotes" into curly ones, which YAML would keep as part of the answer.
     elif isinstance(data, str) and len(data) > 1 and data[0] in "“”‘’" and data[-1] in "“”‘’":
         wrong.append(f"{where} uses curly quotes: {data}. Replace them with straight ones.")
 
@@ -148,7 +160,19 @@ def _yes_no(value):
 
 
 def _list(value) -> list:
-    return value if isinstance(value, list) else [] if value in (None, "") else [value]
+    """Always a list, without the blanks that a lone `-` leaves."""
+    return [v for v in (value if isinstance(value, list) else [value]) if v not in (None, "")]
+
+
+def _nested(where: str, values: list, wrong: list[str]) -> bool:
+    """`- Other: a friend` looks like text, but YAML reads an entry named "Other"."""
+    if any(isinstance(v, dict) for v in values):
+        wrong.append(f"{where} has a colon in it. Put the whole line after the dash in quotes.")
+    elif any(isinstance(v, list) for v in values):
+        wrong.append(f"{where} has a list inside a list. Use one `- ` or one pair of [ ].")
+    else:
+        return False
+    return True
 
 
 def _bad_pattern(pattern) -> str | None:
@@ -184,8 +208,13 @@ def _profile(data, wrong: list[str]) -> dict:
                 wrong.append(f"profile.yaml: identity.{key} was read as yes or no. Put it in quotes.")
             elif name == "identity" and isinstance(value, list):
                 wrong.append(f"profile.yaml: identity.{key} must be a single value, not a list")
+            elif isinstance(value, list):
+                section[key] = _list(value)
+                _nested(f"profile.yaml: {name}.{key}", section[key], wrong)
     for name in ("past_employers", "how_heard"):
         data[name] = _list(data.get(name))
+        if not _nested(f"profile.yaml: {name}", data[name], wrong) and any(isinstance(v, bool) for v in data[name]):
+            wrong.append(f"profile.yaml: an entry under {name} was read as yes or no. Put it in quotes.")
     resumes = []
     for entry in _list(data.get("resumes")):
         entry = {"path": entry} if isinstance(entry, str) else entry
@@ -203,12 +232,16 @@ def _answers(data, wrong: list[str]) -> list[dict]:
     out = []
     for number, entry in enumerate(_list(data), 1):
         where = f"answers.yaml, entry {number}:"
+        if isinstance(entry, dict) and isinstance(entry.get("answer"), list):
+            entry["answer"] = _list(entry["answer"])
         if not isinstance(entry, dict) or not entry.get("match") or entry.get("answer") in (None, "", []):
             wrong.append(f"{where} needs both `match:` and `answer:`")
         elif bad := _bad_pattern(entry["match"]):
             wrong.append(f"{where} `match` {bad}")
         elif isinstance(entry["answer"], dict):
             wrong.append(f"{where} `answer` has a colon in it. Put the whole answer in quotes.")
+        elif _nested(f"{where} `answer`", _list(entry["answer"]), wrong):
+            pass
         elif not isinstance(entry.get("company") or "", str):
             wrong.append(f"{where} `company` must be one name")
         else:
@@ -250,7 +283,18 @@ def _settings(data, defaults: dict, wrong: list[str]) -> dict:
         except ValueError as err:
             wrong.append(f"settings.yaml, already_applied: {err}")
     out["browser_path"] = os.path.expanduser(str(out["browser_path"]))
+    out["browser_channel"] = str(out["browser_channel"]).strip().lower()
+    out["categories"] = [_feed_word("categories", c) for c in out["categories"]]
+    out["degree"] = _feed_word("degree", out["degree"])
+    if m := TERM.fullmatch(str(out["term"]).strip()):  # "autumn 2027" is "Fall 2027" in the feed
+        out["term"] = f"{m[1].title().replace('Autumn', 'Fall')} {m[2]}"
     return out
+
+
+def _feed_word(key: str, typed) -> str:
+    """The feed's spelling of what you typed: "bachelors" is "Bachelor's"."""
+    plain = lambda text: re.sub(r"[^a-z]|s$", "", str(text).lower())
+    return next((usual for usual in FEED[key] if plain(usual) == plain(typed)), typed)
 
 
 def _number(key: str, value, wrong: list[str]):
@@ -328,6 +372,10 @@ def notes(cfg: Config) -> list[str]:
         for value in _list(cfg.settings[key]):
             if value not in usual:
                 out.append(f"settings.yaml: the job feed has no {key} {value!r}. It uses {', '.join(usual)}")
+    if not cfg.settings["categories"]:
+        out.append(f"settings.yaml: categories is empty, so no job in the feed fits. It uses {', '.join(FEED['categories'])}")
+    if not TERM.fullmatch(cfg.settings["term"]):
+        out.append(f"settings.yaml: the job feed has no term {cfg.settings['term']!r}. Write it like Summer 2027")
     blank = [f"{name}.{key}" for name in ("work", "education") for key in template[name]
              if (cfg.profile.get(name) or {}).get(key) in (None, "", [])]
     if blank:
