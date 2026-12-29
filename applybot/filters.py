@@ -61,9 +61,12 @@ GRADUATION = re.compile(
 DEGREES = {
     "PhD": r"\bph\.?\s?d\b|doctora",
     "MBA": r"\bmba\b",
-    "Master's": r"\bmaster'?s\b|\bmaster (degree|student|thesis)|\bmsc?/|/\s?msc?\b|\(msc?\b|\bmsc\b",
-    "Bachelor's": r"bachelor|undergrad|\bbs/|\(bs\b|/\s?bs\b|\bbsc\b",
+    # On their own MS and MA are also states, and BA a business analyst. Those need another degree beside them.
+    "Master's": r"\bmaster'?s\b|\bmaster (degree|student|thesis)|\bmsc\b|\bm\.s\b|\(msc?\b|/\s?msc?\b|/\s?ma/|"
+                r"\bmsc?(/|,? or ph)|\bma/ph",
+    "Bachelor's": r"bachelor|undergrad|\bbsc?\b|\bb\.(s|a)\b|/\s?ba\b|\bba/",
 }
+ANY_DEGREE = re.compile(r"\b(all|any) (degree|level)", re.I)
 
 US = re.compile(
     r"\b(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|illinois|"
@@ -83,12 +86,19 @@ ABROAD = re.compile(
     r"slovenia|croatia|luxembourg|malta|cyprus|costa rica|uruguay|kazakhstan|scotland|wales|edinburgh|"
     r"country [a-z]{2}|emea|apac|latam|ontario|quebec|british columbia|alberta|manitoba|nova scotia|kitchener|"
     r"edmonton|zürich|wroc[lł]aw|stuttgart|hamburg|frankfurt|abu dhabi|baku|auckland|manila|jaipur|nepal|russia|"
-    r"moscow|t[uü]rkiye|guatemala|jamaica|kuwait|panama|el salvador|latin america)\b|,\s*(ON|BC|QC|AB|MB|NS|NB|SK|"
+    r"moscow|t[uü]rkiye|guatemala|jamaica|kuwait|panama|el salvador|latin america|albania|algeria|andorra|angola|"
+    r"azerbaijan|bahrain|belarus|bolivia|bosnia\w*|botswana|cambodia|cameroon|cuba|dominican republic|ecuador|ethiopia|"
+    r"faroe islands|fiji|ghana|gibraltar|greenland|guernsey|haiti|honduras|iceland|iran|iraq|isle of man|ivory coast|"
+    r"kosovo|kyrgyzstan|laos|libya|liechtenstein|macau|macedonia|madagascar|mauritius|moldova|monaco|mongolia|"
+    r"montenegro|morocco|mozambique|myanmar|namibia|nicaragua|oman|paraguay|rwanda|senegal|sri lanka|sudan|syria|"
+    r"tajikistan|tanzania|trinidad|tunisia|turkmenistan|uganda|uzbekistan|venezuela|yemen|zambia|zimbabwe|reykjav[ií]k|"
+    r"oslo|osaka|lyon|cologne|guadalajara)\b|,\s*(ON|BC|QC|AB|MB|NS|NB|SK|"
     r"NL|NZ)\b", re.I)
-# In "Toronto, CA" and "Berlin, DE" the letters are countries, not California and Delaware.
+# In "Toronto, CA" and "Munich, BY, DE" the letters are countries, not California and Delaware.
 COUNTRY_CODE = re.compile(
-    r"\b(toronto|vancouver|montreal|ottawa|calgary|waterloo),\s*CA\b|\b(berlin|munich|hamburg|frankfurt),\s*DE\b|"
-    r"\b(bangalore|bengaluru|hyderabad|mumbai|pune|chennai|gurgaon|noida|new delhi),\s*IN\b|\btel aviv\b", re.I)
+    r"\b(toronto|vancouver|montreal|ottawa|calgary|waterloo)(,[^,]+)?,\s*CA\b|"
+    r"\b(berlin|munich|hamburg|frankfurt)(,[^,]+)?,\s*DE\b|"
+    r"\b(bangalore|bengaluru|hyderabad|mumbai|pune|chennai|gurgaon|noida|new delhi)(,[^,]+)?,\s*IN\b|\btel aviv\b", re.I)
 
 
 def in_us(place: str) -> bool | None:
@@ -138,6 +148,11 @@ def right_season(title: str, term: str) -> bool:
     return True
 
 
+def states_season(title: str) -> bool:
+    """Whether the title says when. One that does not is right for any year."""
+    return not (right_season(title, "Summer 1900") and right_season(title, "Winter 1900"))
+
+
 def degree_name(text: str) -> str:
     """The feed's spelling: "bachelors" and "Bachelor" are both "Bachelor's"."""
     plain = lambda t: re.sub(r"[^a-z]|s$", "", t.lower())
@@ -152,7 +167,7 @@ def right_degree(title: str, degree: str) -> bool:
     """False when the title asks for other degrees and not yours."""
     title = title.replace("’", "'")
     asked = {name for name, pattern in DEGREES.items() if re.search(pattern, title, re.I)}
-    return not asked or degree_name(degree) not in DEGREES or degree_name(degree) in asked
+    return not asked or bool(ANY_DEGREE.search(title)) or degree_name(degree) not in DEGREES or degree_name(degree) in asked
 
 
 def right_field(title: str, categories: list[str]) -> bool:
