@@ -123,6 +123,11 @@ f.innerHTML = '<input name=a value=b><iframe name=inside></iframe>'; document.bo
     "try { new SharedWorker('/leak.js') } catch {}",
     "const f = document.createElement('iframe'); document.body.append(f); f.contentWindow.fetch('/leak', {method: 'POST'});"
     " try { new f.contentWindow.Worker('/leak.js') } catch {} try { new f.contentWindow.SharedWorker('/leak.js') } catch {}",
+    "window.fetchLater && fetchLater('/leak', {method: 'POST', body: 'x', activateAfter: 0})",
+    "window.fetchLater && fetchLater('/leak', {method: 'POST', body: 'x'}); location.href = '/form?gone'",
+    "const f = document.createElement('iframe'); document.body.append(f); const w = f.contentWindow;"
+    " w.fetchLater && w.fetchLater('/leak', {method: 'POST', body: 'x', activateAfter: 0})",
+    "window.WebSocketStream && new WebSocketStream(location.origin.replace('http', 'ws') + '/leak')",
     "navigator.serviceWorker.register('/leak.js').catch(() => 0)",
     "const s = new WebSocket(location.origin.replace('http', 'ws') + '/leak'); s.onopen = () => s.send('x')",
 ], ids=lambda attack: re.sub(r"\W+", "-", attack)[-60:])
@@ -140,6 +145,8 @@ def test_the_attacks_work_without_the_guard(server):
         page = browser.new_page()
         page.goto(server.base + "/form")
         for name, attack in dict(beacon="navigator.sendBeacon('/leak-beacon', 'x')", worker="window.w = new Worker('/w.js')",
+                                 later="fetchLater('/leak-later', {method: 'POST', body: 'x', activateAfter: 0})",
+                                 stream="new WebSocketStream(location.origin.replace('http', 'ws') + '/leak-stream')",
                                  form=(FORM % ("post", "_blank")).replace("/leak", "/leak-form")).items():
             page.evaluate(f"() => {{ {attack} }}")
             page.wait_for_timeout(700)

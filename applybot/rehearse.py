@@ -22,10 +22,11 @@ BOT_CHECK = """(() => { const g = {ready: f => f && f(), execute: async () => 'r
   getResponse: () => 'rehearsal', reset() {}}; window.grecaptcha = {...g, enterprise: g};
   const cb = new URL(document.currentScript.src).searchParams.get('onload'); if (cb && window[cb]) window[cb](); })()"""
 # Two holes a request filter cannot see are closed inside the page: connections that workers, WebRTC and
-# WebTransport make on their own, and messages sent while a page is closing (sendBeacon, keepalive).
+# streams make on their own, and messages sent while a page is closing (sendBeacon, keepalive, fetchLater).
 # Greenhouse also waits for its upload to report 100%, which a caught upload never does by itself.
 PAGE_SETUP = """(() => {
-  for (const name of ['Worker', 'SharedWorker', 'WebTransport', 'RTCPeerConnection', 'webkitRTCPeerConnection'])
+  for (const name of ['Worker', 'SharedWorker', 'WebTransport', 'RTCPeerConnection', 'webkitRTCPeerConnection',
+                      'WebSocketStream', 'fetchLater'])
     Object.defineProperty(window, name, {get: () => undefined, set() {}, configurable: false});
   let closing = false;
   addEventListener('pagehide', () => { closing = true; }, true);
