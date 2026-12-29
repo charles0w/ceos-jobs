@@ -776,6 +776,8 @@ class Resolver:
         if has(r"^if (?!hired|offered|selected)") or re.search(
                 r"\band\b(?!/or)", re.sub(r"(now|identity|commence|obtain|begin|onboard|legally|legal|1|e-?2) and\b", "", ask)):
             return None
+        if has(r"\bcpt\b|\bopt\b") and not has(r"sponsor|immigration"):
+            return False if citizen or green else None
         if has(r"sponsor|\bvisa\b|immigration(?! law)"):
             later = has(r"future|at any (point|time)|\bever\b|eventually|continue")
             today = has(r"\bnow\b|current(ly)?\b|immediate|to begin|to start|at this time|present(ly)?\b|this (summer|internship)")
@@ -809,8 +811,8 @@ class Resolver:
                 return False if green is False and (citizen is False or not either) else None
             return citizen
         # "Do you require work authorization?" could mean two opposite things.
-        if has(r"requir|\bneed\b|\bcpt\b|\bopt\b|extension|based on"):
-            return False if has(r"\bcpt\b.*\bf-?1\b") and (citizen or green) else None
+        if has(r"requir|\bneed\b|extension|based on"):
+            return None
         if not has(r"authori[sz]|eligib|right to work|permitted"):
             return None
         if authorized is False:
@@ -839,10 +841,12 @@ class Resolver:
         if SKIP.search(t) or DECLINE.search(plain(t)) or t == "none of the above":
             return False
         facts: list[bool | None] = []
-        if word := re.match(r"(yes|no)\b", t):
+        word = re.match(r"(yes|no)\b", t)
+        if word:
             t = t[word.end():].strip(" -.")
-            facts.append(None if base is None else base == (word[1] == "yes"))
-        words = t
+            if base is not None:
+                facts.append(base == (word[1] == "yes"))
+        known = len(facts)
 
         status = []
         if has(r"citizen|nationality"):
@@ -882,8 +886,8 @@ class Resolver:
                 facts.append(authorized if sponsor is False or authorized is False else None)
             else:
                 facts.append(authorized)
-        if words and len(facts) == (1 if word else 0):
-            return False if False in facts else None  # it says something we did not understand
+        if t and len(facts) == known:  # it says something we did not understand
+            facts.append(None)
         return False if False in facts else None if None in facts or not facts else True
 
 
