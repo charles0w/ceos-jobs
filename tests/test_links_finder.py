@@ -1,43 +1,177 @@
+import gzip
+import json
+import threading
 import time
+import urllib.error
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from applybot import finder, links
+from applybot import filters, finder, links, net
 
 U = "7e0dafe8-3eec-442e-aa76-a4d84d779fb1"
+U2 = "8e0dafe8-3eec-442e-aa76-a4d84d779fb2"
+SUMMER = "Summer 2027"
 
 
+# -- links ---------------------------------------------------------------------
 @pytest.mark.parametrize("url, ats, board", [
     ("https://job-boards.greenhouse.io/clear/jobs/8501848?utm_source=Simplify", "greenhouse", "clear"),
     ("https://boards.greenhouse.io/embed/job_app?for=clear&token=8501848", "greenhouse", "clear"),
+    ("https://boards.greenhouse.io/embed/job_app?token=8501848", "greenhouse", None),
+    ("https://boards.greenhouse.io/clear?gh_jid=8501848", "greenhouse", "clear"),
+    ("https://job-boards.greenhouse.io/Clear/jobs/8501848/confirmation#app", "greenhouse", "clear"),
     ("https://stripe.com/jobs/search?gh_jid=8501848", "greenhouse", None),
     (f"https://jobs.ashbyhq.com/replit/{U}/application?embed=true", "ashby", "replit"),
+    (f"http://jobs.ashbyhq.com/Replit/{U.upper()}", "ashby", "replit"),
+    (f"https://jobs.ashbyhq.com/the%20browser%20company/{U}", "ashby", "the browser company"),
     (f"https://jobs.lever.co/palantir/{U}/apply", "lever", "palantir"),
+    (f"https://jobs.eu.lever.co/cirrus/{U}/apply?lever-source=x", "lever", "eu/cirrus"),
     ("https://intel.wd1.myworkdayjobs.com/External/job/x_1", "workday", None),
     ("https://example.com/careers/1", "other", None),
+    (f"https://jobs.clever.co/acme/{U}", "other", None),              # not lever.co
+    ("https://evilgreenhouse.io/acme/jobs/12", "other", None),        # not greenhouse.io
+    ("https://jobs.lever.co@example.com/acme/1", "other", None),      # really example.com
 ])
 def test_parse(url, ats, board):
     link = links.parse(url)
     assert (link.ats, link.board) == (ats, board)
 
 
-def test_same_job_has_one_identity():
-    a = links.parse("https://job-boards.greenhouse.io/clear/jobs/8501848?utm_source=Simplify")
-    assert a.key == links.parse("https://clear.example/jobs?gh_jid=8501848").key
-    assert links.parse("https://x.com/j?id=1&utm_source=a").key == links.parse("https://x.com/j?id=1").key
+@pytest.mark.parametrize("one, other", [
+    ("https://job-boards.greenhouse.io/clear/jobs/8501848?utm_source=Simplify", "https://clear.example/jobs?gh_jid=8501848"),
+    ("https://boards.greenhouse.io/embed/job_app?token=8501848", "https://job-boards.eu.greenhouse.io/clear/jobs/8501848"),
+    (f"https://jobs.ashbyhq.com/Etched/{U}", f"http://jobs.ashbyhq.com/etched/{U.upper()}/application?embed=true"),
+    (f"https://jobs.lever.co/acme/{U}", f"https://jobs.lever.co/acme/{U}/apply?lever-source=LinkedIn"),
+    ("https://x.com/j?id=1&utm_source=a", "http://www.x.com/j/?id=1&gh_src=b"),
+    ("https://a.wd1.myworkdayjobs.com/en-US/Ext/job/R_1", "https://a.wd1.myworkdayjobs.com/Ext/job/R_1"),
+])
+def test_same_job_has_one_identity(one, other):
+    assert links.parse(one).key == links.parse(other).key
 
 
-@pytest.mark.parametrize("bad", ["", "hello", "javascript:alert(1)", "file:///etc/passwd", "https://jobs.ashbyhq.com/sierra"])
+def test_different_jobs_on_a_one_page_site_stay_apart():
+    assert links.parse("https://x.com/careers#/job/12").key != links.parse("https://x.com/careers#/job/13").key
+
+
+@pytest.mark.parametrize("bad", ["", "hello", "javascript:alert(1)", "file:///etc/passwd", "https://", "http://[bad", "http://x.com:port/",
+                                 "https://jobs.ashbyhq.com/sierra", "https://jobs.eu.lever.co/cirrus",
+                                 "https://job-boards.greenhouse.io/clear"])
 def test_rejects_non_links(bad):
     with pytest.raises(ValueError):
         links.parse(bad)
 
 
+def test_european_jobs_stay_on_the_european_site():
+    assert links.parse("https://job-boards.eu.greenhouse.io/imc/jobs/49").apply_url.startswith("https://job-boards.eu.greenhouse.io/")
+    assert links.parse(f"https://jobs.eu.lever.co/cirrus/{U}").apply_url == f"https://jobs.eu.lever.co/cirrus/{U}/apply"
+
+
+# -- filters. Titles and places are from real boards, December 2026 -------------
+@pytest.mark.parametrize("title, ok", [
+    ("Software Engineer Intern", True),                               # says nothing, so you decide
+    ("Software Engineer Intern (Summer '27)", True),
+    ("Software Engineer Intern - Winter 2027", False),
+    ("Spring Intern, Data", False),
+    ("Software Engineering Intern 2026", False),
+    ("Engineering Intern (Spring/Summer '27)", True),
+    ("R&D Intern (Fall 2026/Spring-Summer 2027)", True),
+    ("Intern, Automation Engineer (Fall 2027, Spring/Summer 2028)", False),
+    ("2027 Summer Intern, Agentic Browser Research Engineer", True),
+    ("2026-2027 Technical Growth Intern/Co-op", True),
+    ("Quant Research Intern 2026/27", True),
+    ("Summer Internship, 2026-2027", True),
+    ("Undergrad Software Engineering Intern (Grad Year: Spring 2028)", True),
+    ("Software Engineering Intern, 2028 Grads", True),
+    ("Software Engineering Intern - Vehicle Controls (May/June - December 2027)", True),
+    ("Embedded Software Intern (January- August 2027)", False),
+    ("Decision Science Intern 2027", True),                           # "Dec" is not December here
+    ("Marketing Data Intern 2027", True),
+])
+def test_season(title, ok):
+    assert filters.right_season(title, SUMMER) is ok
+
+
+@pytest.mark.parametrize("title, ok", [
+    ("Quantitative Research Intern (PhD) - Summer 2027", False),
+    ("Quantitative Research Intern (BS/MS) - Summer 2027", True),
+    ("Data Science Intern, Masters or PHD Summer 2027", False),
+    ("AI Product Manager - MBA Intern", False),
+    ("Master Data Management Intern", True),
+    ("Scrum Master Intern", True),
+    ("Software Intern (Jackson, MS)", True),
+])
+def test_degree(title, ok):
+    assert filters.right_degree(title, "Bachelor's") is ok
+
+
+@pytest.mark.parametrize("title, ok", [
+    ("Member of Technical Staff, Intern", True), ("Embedded Systems Intern", True), ("Cybersecurity Intern", True),
+    ("Business Intelligence Intern", True), ("Trading Intern", True), ("Engineering Intern", True), ("Firmware Intern", True),
+    ("Technology Intern - New York - 2027", True), ("Salesforce Engineer Intern", True),
+    ("Mechanical Engineering Intern", False), ("Intern/Co-op - Site/Civil Engineering", False), ("Sales Engineer Intern", False),
+    ("Business Development Intern", False), ("Legal Intern", False), ("Biotechnologist Intern", False),
+])
+def test_field(title, ok):
+    assert filters.right_field(title, ["Software", "AI/ML/Data", "Quant"]) is ok
+
+
+@pytest.mark.parametrize("change", [dict(degree="bachelors"), dict(categories=["software"]), dict(term="summer 2027"), dict(term="")])
+def test_settings_need_not_be_spelled_exactly(cfg, change):
+    assert len(finder.from_feed([row()], {**cfg.settings, **change})) == 1
+
+
+def test_an_empty_term_does_not_make_every_job_an_internship():
+    assert not filters.is_internship({"title": "Senior Software Engineer"}, "")
+
+
+def test_field_follows_your_categories():
+    assert filters.right_field("Mechanical Engineering Intern", ["Hardware"])
+    assert filters.right_field("Product Management Intern", ["Product Management"])  # the feed's older name for it
+    assert not filters.right_field("Quantitative Trading Internship", ["Hardware"])
+
+
+@pytest.mark.parametrize("title, kind, ok", [
+    ("Software Engineering Co-op", "", True), ("Software Co Op", "", True), ("2027 Quantitative Summer Analyst", "", True),
+    ("Student Researcher, Machine Learning", "", True), ("Engramme Visionary Explorers", "Intern", True),
+    ("Process Improvement", "Internship/Co-op", True), ("Flight Software Associate (Summer 2027)", "", True),
+    ("Software Engineer, Internal Tools", "FullTime", False), ("International Data Analyst", "", False),
+    ("Internet Engineer", "", False), ("Software Engineer, New Grad (Summer 2027)", "", False),
+    ("Software Engineer I, Entry-Level (Graduation Date: Fall 2026-Summer 2027)", "", False),
+    ("Intern Program Manager", "", False), ("Technical Recruiter, Internships", "", False),
+])
+def test_what_counts_as_an_internship(title, kind, ok):
+    assert filters.is_internship({"title": title, "type": kind}, SUMMER) is ok
+
+
+@pytest.mark.parametrize("place, verdict", [
+    ("San Francisco, CA", True), ("New York", True), ("Remote in the U.S.", True), ("Indianapolis, Indiana", True),
+    ("Albuquerque, New Mexico", True), ("Paris, Texas", True), ("Melbourne, Florida", True), ("Ontario, CA", True),
+    ("London, New York", True), ("Toronto; Boston", True), ("Athens, GA", True),
+    ("Toronto, ON", False), ("Toronto, CA", False), ("Berlin, DE", False), ("Bangalore, IN", False), ("Ghent, Belgium", False),
+    ("Bogotá", False), ("Sparwood, BC", False), ("London", False), ("Ontario", False), ("Dublin, Ireland", False),
+    ("Remote", None), ("", None), ("Georgia", None),
+])
+def test_places(place, verdict):
+    assert filters.in_us(place) is verdict
+
+
+def test_country_from_the_board_is_added_to_the_place():
+    assert finder._place("San Francisco", "US") == "San Francisco, United States"
+    assert finder._place("Toronto", "CA") == "Toronto, Canada"
+    assert finder._place("Austin, TX", "United States") == "Austin, TX"
+    assert filters.in_us(finder._place("Baku", "AZ")) is False  # Azerbaijan, not Arizona
+
+
+# -- the feed ------------------------------------------------------------------
+def row(**kw):
+    return {**dict(active=True, is_visible=True, terms=[SUMMER], category="Software", degrees=["Bachelor's"],
+                   company_name="Acme", title="Software Intern", url=f"https://jobs.ashbyhq.com/acme/{U}",
+                   locations=["Austin, TX"], date_posted=time.time() - 3600), **kw}
+
+
 def test_feed_filter(cfg, store):
-    def row(**kw):
-        return {**dict(active=True, is_visible=True, terms=["Summer 2027"], category="Software", degrees=["Bachelor's"],
-                       company_name="Acme", title="Software Intern", url=f"https://jobs.ashbyhq.com/acme/{U}",
-                       locations=["Austin, TX"], date_posted=time.time() - 3600), **kw}
     keep = finder.from_feed([row()], cfg.settings)
     assert len(keep) == 1
     for change in (dict(active=False), dict(terms=["Fall 2026"]), dict(category="Hardware"), dict(degrees=["PhD"]),
@@ -46,23 +180,391 @@ def test_feed_filter(cfg, store):
     assert finder.queue(store, keep[0]) and finder.queue(store, keep[0]) is None  # never queued twice
 
 
-def test_one_bad_source_does_not_stop_the_rest(cfg, store, monkeypatch):
-    seen = []
-    monkeypatch.setattr(finder, "fetch", lambda *a, **k: (_ for _ in ()).throw(OSError("down")))
-    monkeypatch.setattr(finder, "from_board", lambda ats, board, s: seen.append(board) or [])
-    cfg.settings["watch"] = {"greenhouse": ["a", "b"]}
-    assert finder.sweep(store, cfg.settings, log=lambda _: None) == 0
-    assert seen == ["a", "b"]
+def test_jobs_with_no_stated_season_are_kept_unless_you_say_otherwise(cfg):
+    rows = [row(terms=["N/A"]), row(terms=[]), row(terms=["N/A"], title="Software Intern, Fall 2026")]
+    assert len(finder.from_feed(rows, cfg.settings)) == 2
+    cfg.settings["unknown_season"] = False
+    assert finder.from_feed(rows, cfg.settings) == []
 
 
-def test_eu_greenhouse_stays_on_the_eu_site():
-    assert links.parse("https://job-boards.eu.greenhouse.io/imc/jobs/49").apply_url.startswith(
-        "https://job-boards.eu.greenhouse.io/")
+def test_malformed_rows_are_left_out_and_the_rest_kept(cfg):
+    bad = [None, "x", {}, row(url=None), row(url="https://jobs.ashbyhq.com/acme"), row(title=None), row(date_posted="soon"),
+           row(locations=5), row(company_name=None)]
+    assert len(finder.from_feed([*bad, row(), row(locations=None, degrees=None, date_posted=None)], cfg.settings)) == 2
 
 
+@pytest.mark.parametrize("rows", [{"jobs": []}, "text", [{"name": "x"}, {"name": "y"}]])
+def test_a_new_feed_format_is_reported_not_ignored(cfg, rows):
+    with pytest.raises(OSError, match="new format"):
+        finder.from_feed(rows, cfg.settings)
+
+
+def test_skipped_companies_match_however_they_are_written(cfg):
+    cfg.settings["skip_companies"] = ["acme inc", 42]
+    assert finder.from_feed([row(company_name="Acme, Inc.")], cfg.settings) == []
+
+
+# -- reading over the network --------------------------------------------------
+@pytest.fixture
+def web():
+    """A local site. `web.pages[path]` is JSON, or a function that answers the request itself."""
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            super().setup()
+            server.connections += 1
+
+        def do_GET(self):
+            server.asked.append(self.path)
+            page = server.pages.get(self.path)
+            if callable(page):
+                return page(self)
+            self.reply(404 if page is None else 200, json.dumps(page).encode())
+
+        def reply(self, status, body=b"", **headers):
+            self.send_response(status)
+            for name, value in {"Content-Length": len(body), **headers}.items():
+                self.send_header(name.replace("_", "-"), str(value))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    server.pages, server.asked, server.connections = {}, [], 0
+    server.base = f"http://127.0.0.1:{server.server_port}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+
+
+def test_fetch_unzips_reuses_the_connection_and_asks_only_for_news(web):
+    def page(h):
+        if h.headers.get("If-None-Match") == '"v1"':
+            return h.reply(304)
+        assert h.headers["Accept-Encoding"] == "gzip"
+        h.reply(200, gzip.compress(b'{"jobs": [1]}'), Content_Encoding="gzip", ETag='"v1"')
+    web.pages["/a"] = page
+    assert finder.fetch(web.base + "/a") == ({"jobs": [1]}, '"v1"')
+    assert finder.fetch(web.base + "/a", '"v1"') == (None, '"v1"')
+    assert web.connections == 1
+
+
+def test_fetch_survives_a_connection_closed_while_idle(web):
+    def closes(h):
+        h.reply(200, b"[1]")
+        h.close_connection = True  # without saying so
+    web.pages["/a"] = closes
+    assert finder.fetch(web.base + "/a")[0] == [1]
+    time.sleep(0.1)
+    assert finder.fetch(web.base + "/a")[0] == [1]
+
+
+def test_fetch_follows_a_moved_feed_but_not_forever(web):
+    web.pages["/old"] = lambda h: h.reply(301, Location="/new")
+    web.pages["/new"] = [1]
+    web.pages["/loop"] = lambda h: h.reply(302, Location="/loop")
+    assert finder.fetch(web.base + "/old")[0] == [1]
+    with pytest.raises(OSError):
+        finder.fetch(web.base + "/loop")
+
+
+@pytest.mark.parametrize("answer", [
+    lambda h: h.reply(200, b"<html>maintenance</html>"),
+    lambda h: h.reply(200, b'[{"title": "Softw'),
+    lambda h: (h.reply(200, b'[1, 2', Content_Length=500), setattr(h, "close_connection", True)),
+    lambda h: h.reply(200, gzip.compress(b"[" + b"1," * 5000 + b"1]")[:-20], Content_Encoding="gzip"),
+    lambda h: h.reply(200, b"not gzip", Content_Encoding="gzip"),
+    lambda h: h.reply(500),
+])
+def test_a_broken_answer_is_a_network_error(web, answer):
+    web.pages["/a"] = answer
+    with pytest.raises(OSError):
+        finder.fetch(web.base + "/a")
+
+
+def test_a_huge_answer_is_cut_off(web, monkeypatch):
+    web.pages["/bomb"] = lambda h: h.reply(200, gzip.compress(b" " * 5_000_000), Content_Encoding="gzip")
+    with pytest.raises(OSError, match="too much"):
+        net.get(web.base + "/bomb", None, limit=100_000)
+
+
+# -- company boards ------------------------------------------------------------
+NOW = lambda: datetime.now(timezone.utc).isoformat()
+
+
+def gh(job_id=1, title="Software Engineer Intern", **kw):
+    return {**dict(id=job_id, title=title, company_name="Acme Inc", location={"name": "Austin, TX"}, first_published=NOW(),
+                   absolute_url=f"https://job-boards.greenhouse.io/acme/jobs/{job_id}"), **kw}
+
+
+def ash(uuid=U, title="Software Engineer Intern", **kw):
+    return {**dict(id=uuid, title=title, isListed=True, jobUrl=f"https://jobs.ashbyhq.com/acme/{uuid}", publishedAt=NOW(),
+                   location="San Francisco", address={"postalAddress": {"addressCountry": "United States"}}), **kw}
+
+
+@pytest.fixture
+def boards(web, cfg, store, monkeypatch):
+    """The three sites and the feed, at `web`. No waiting between requests."""
+    monkeypatch.setattr(finder, "PAUSE", 0)
+    monkeypatch.setattr(finder, "_board_url", lambda ats, board: f"{web.base}/{ats}/{board}")
+    monkeypatch.setattr(finder, "company_name", lambda ats, board: board.title())
+    monkeypatch.setattr(finder, "resolve_board", lambda link, company: link)
+    cfg.settings["feed_url"] = web.base + "/feed"
+    web.pages["/feed"] = [row()]
+    web.log = []
+    web.sweep = lambda: finder.sweep(store, cfg.settings, log=web.log.append)
+
+    def later(minutes=60):
+        with store.db() as db:
+            db.execute("UPDATE boards SET next_at=next_at-?", (minutes * 60,))
+        store.set_meta("feed_at", store.meta("feed_at", 0) - minutes * 60)
+    web.later = later
+    return web
+
+
+def test_boards_seen_in_the_feed_are_checked_directly(boards, store):
+    boards.pages["/feed"] = [row(active=False, title="Old Intern", company_name="Acme Corp")]  # even from closed jobs
+    boards.pages["/ashby/acme"] = {"jobs": [ash()]}
+    assert boards.sweep() == 1
+    job = store.list("new")[0]
+    assert (job["company"], job["location"], job["source"]) == ("Acme Corp", "San Francisco, United States", "watch")
+    assert boards.sweep() == 0 and boards.asked.count("/ashby/acme") == 1  # not due yet
+    boards.pages["/ashby/acme"]["jobs"].append(ash(U2))
+    boards.later()
+    assert boards.sweep() == 1
+
+
+def test_checking_feed_boards_can_be_turned_off(boards, cfg):
+    cfg.settings["watch_feed_boards"] = False
+    boards.sweep()
+    assert boards.asked == ["/feed"]
+
+
+def test_a_job_in_the_feed_and_on_the_board_is_queued_once(boards, store):
+    boards.pages["/ashby/acme"] = {"jobs": [ash(), ash()]}
+    assert boards.sweep() == 1
+    assert finder.add_link(store, f"https://jobs.ashbyhq.com/Acme/{U}/application")[1].startswith("already")
+
+
+def test_unchanged_boards_are_not_read_again(boards):
+    def page(h):
+        h.reply(304) if h.headers.get("If-None-Match") else h.reply(200, json.dumps({"jobs": [ash()]}).encode(), ETag='"1"')
+    boards.pages["/ashby/acme"], boards.pages["/feed"] = page, [row(active=False)]
+    assert boards.sweep() == 1
+    boards.later()
+    assert boards.sweep() == 0 and boards.asked.count("/ashby/acme") == 2 and boards.log == []
+
+
+def test_changing_a_filter_reads_everything_again(boards, cfg):
+    def answer(body):
+        return lambda h: h.reply(304) if h.headers.get("If-None-Match") else h.reply(200, json.dumps(body).encode(), ETag='"1"')
+    boards.pages["/feed"] = answer([row(locations=["London, UK"])])
+    boards.pages["/ashby/acme"] = answer({"jobs": [ash(U2, address=None, location="Paris")]})
+    assert boards.sweep() == 0
+    cfg.settings["us_only"] = False
+    assert boards.sweep() == 2
+
+
+def test_a_missing_board_is_asked_for_less_and_less(boards, store):
+    waits = []
+    for _ in range(9):
+        boards.sweep()
+        with store.db() as db:
+            made = db.execute("SELECT next_at-checked_at FROM boards").fetchone()[0]
+        waits.append(made / 3600)
+        boards.later(8 * 24 * 60)
+    assert waits[0] == 1 and waits == sorted(waits) and waits[-1] == 7 * 24
+    assert boards.log == []  # you did not choose this board, so it is not your problem
+
+
+def test_one_bad_board_does_not_stop_the_rest(boards, cfg):
+    cfg.settings["watch"] = {"greenhouse": ["gone", "broken", "https://job-boards.greenhouse.io/Good/"], "ashby": "acme"}
+    boards.pages["/feed"] = lambda h: h.reply(500)
+    boards.pages["/greenhouse/broken"] = {"jobs": [{"x": 1}]}
+    boards.pages["/greenhouse/good"] = {"jobs": [{"bad": "row"}, gh(1), gh(2, location=None), gh(3, first_published=None)]}
+    boards.pages["/ashby/acme"] = {"jobs": [ash()]}
+    assert boards.sweep() == 4
+    said = "\n".join(boards.log)
+    assert "feed: " in said and "greenhouse/gone: no such board" in said and "greenhouse/broken: " in said
+
+
+def test_a_busy_site_is_left_alone(boards, cfg, store):
+    cfg.settings["watch"] = {"greenhouse": ["a", "b", "c"]}
+    for name in "abc":
+        boards.pages[f"/greenhouse/{name}"] = lambda h: h.reply(429, Retry_After=600)
+    boards.pages["/ashby/acme"] = {"jobs": [ash(U2)]}
+    assert boards.sweep() == 2  # the other sites go on
+    boards.sweep()
+    assert sum("greenhouse" in p for p in boards.asked) == 1
+    assert 500 < store.meta("pause_greenhouse") - time.time() <= 600
+
+
+def test_being_offline_is_not_held_against_a_board(boards, cfg, store, monkeypatch):
+    cfg.settings["watch"] = {"greenhouse": [f"b{n}" for n in range(20)]}
+    asked = []
+
+    def offline(url, etag=None):
+        asked.append(url)
+        raise ConnectionRefusedError("offline")
+    monkeypatch.setattr(finder, "fetch", offline)
+    boards.sweep()
+    assert len(asked) == 1 + 3  # the feed, then it gives up on the site quickly
+    with store.db() as db:
+        assert db.execute("SELECT SUM(fails) FROM boards").fetchone()[0] == 0
+
+
+def test_a_clock_set_back_does_not_stop_the_search(boards, store):
+    boards.pages["/ashby/acme"] = {"jobs": []}
+    boards.sweep()
+    with store.db() as db:
+        db.execute("UPDATE boards SET checked_at=checked_at+1e6, next_at=next_at+1e6")
+    store.set_meta("feed_at", time.time() + 1e6)
+    boards.sweep()
+    assert boards.asked.count("/feed") == 2 and boards.asked.count("/ashby/acme") == 2
+
+
+def test_the_feed_says_when_it_moved_or_has_nothing_for_your_term(boards, cfg):
+    cfg.settings["term"] = "Sumer 2027"
+    boards.sweep()
+    assert "Check `term`" in boards.log[0]
+    boards.pages["/feed"] = lambda h: h.reply(404)
+    boards.later()
+    boards.sweep()
+    assert "moved" in boards.log[-1]
+
+
+def test_a_failure_to_queue_is_tried_again(boards, store, monkeypatch):
+    boards.pages["/feed"] = lambda h: h.reply(304) if h.headers.get("If-None-Match") else \
+        h.reply(200, json.dumps([row(), row(url=f"https://jobs.ashbyhq.com/b/{U2}")]).encode(), ETag='"1"')
+    real, failed = finder.queue, []
+
+    def flaky(store, item):
+        if not failed:
+            failed.append(item)
+            raise RuntimeError("database is locked")
+        return real(store, item)
+    monkeypatch.setattr(finder, "queue", flaky)
+    assert boards.sweep() == 1
+    boards.later()
+    assert boards.sweep() == 1
+
+
+def test_a_first_run_with_thousands_of_matches_is_quick(boards, cfg, store):
+    boards.pages["/feed"] = [row(url=f"https://example.com/jobs/{n}") for n in range(3000)]
+    began = time.monotonic()
+    assert boards.sweep() == 3000
+    assert time.monotonic() - began < 60
+
+
+@pytest.mark.parametrize("ats, job, url, places", [
+    ("greenhouse", gh(7, absolute_url="https://job-boards.eu.greenhouse.io/acme/jobs/7"),
+     "https://job-boards.eu.greenhouse.io/acme/jobs/7", ["Austin, TX"]),
+    ("greenhouse", gh(7, absolute_url="https://acme.com/jobs?gh_jid=7"), "https://job-boards.greenhouse.io/acme/jobs/7", ["Austin, TX"]),
+    ("ashby", ash(secondaryLocations=[{"location": "London", "address": {"postalAddress": {"addressCountry": "UK"}}}]),
+     f"https://jobs.ashbyhq.com/acme/{U}", ["San Francisco, United States", "London, United Kingdom"]),
+    ("lever", dict(text="Data Intern", hostedUrl=f"https://jobs.lever.co/acme/{U}", createdAt=time.time() * 1000, country="US",
+                   categories=dict(location="New York", allLocations=["New York", "Toronto"], commitment="Intern")),
+     f"https://jobs.lever.co/acme/{U}", ["New York, United States", "Toronto"]),
+])
+def test_reading_each_kind_of_board(boards, cfg, ats, job, url, places):
+    boards.pages[f"/{ats}/acme"] = [job] if ats == "lever" else {"jobs": [job]}
+    item, = finder.from_board(ats, "acme", cfg.settings)
+    assert (item["url"], item["places"]) == (url, places) and time.time() - item["posted_at"] < 60
+
+
+def test_an_unlisted_job_is_not_offered(boards, cfg):
+    boards.pages["/ashby/acme"] = {"jobs": [ash(isListed=False)]}
+    assert finder.from_board("ashby", "acme", cfg.settings) == []
+
+
+def test_company_name_comes_from_the_board_page(monkeypatch):
+    pages = {"https://jobs.ashbyhq.com/bt": b"<title>Barnes &amp; Thornburg Jobs</title>", "https://jobs.eu.lever.co/cirrus": b"<title>Cirrus</title>"}
+    monkeypatch.setattr(finder, "get", lambda url, etag, limit=0: (200, {}, pages[url]) if url in pages else (404, {}, b""))
+    assert finder.company_name("ashby", "bt") == "Barnes & Thornburg"
+    assert finder.company_name("lever", "eu/cirrus") == "Cirrus"
+    assert finder.company_name("ashby", "relay-fi") == "Relay Fi"
+
+
+# -- company pages that hide the board -----------------------------------------
+def test_greenhouse_names_the_board_behind_a_company_page(monkeypatch):
+    def get(url, etag, limit=0):
+        assert url == "https://boards.greenhouse.io/embed/job_app?token=8059837"
+        return 301, {"Location": "https://job-boards.greenhouse.io/embed/job_app?for=wehrtyou&token=8059837"}, b""
+    monkeypatch.setattr(finder, "get", get)
+    monkeypatch.setattr(finder, "fetch", lambda url, etag=None: ({"id": 8059837}, None))
+    link = finder.resolve_board(links.parse("https://www.hudsonrivertrading.com/careers/job/?gh_jid=8059837"), "Hudson River Trading")
+    assert link.board == "wehrtyou" and "for=wehrtyou&token=8059837" in link.apply_url
+
+
+def test_a_guessed_board_must_really_have_the_job(monkeypatch):
+    monkeypatch.setattr(finder, "get", lambda url, etag, limit=0: (404, {}, b""))
+    asked = []
+
+    def fetch(url, etag=None):
+        asked.append(url)
+        if "/janestreet/" in url:
+            return {"id": 5}, None
+        return {"id": 6}, None
+    monkeypatch.setattr(finder, "fetch", fetch)
+    link = links.parse("https://www.janestreet.com/apply?gh_jid=5")
+    assert finder.resolve_board(link, "Jane Street").board == "janestreet"
+    assert finder.resolve_board(link, "Somebody Else").board is None
+
+
+def test_boards_behind_company_pages_are_learned_too(boards, store, monkeypatch):
+    boards.pages["/feed"] = [row(url="https://hrt.example/jobs?gh_jid=77", company_name="HRT", terms=["Fall 2026"])]
+    boards.pages["/greenhouse/wehrtyou"] = {"jobs": [gh(78)]}
+    monkeypatch.setattr(finder, "resolve_board",
+                        lambda link, company: links.greenhouse("wehrtyou", link.job_id) if link.job_id == "77" else link)
+    assert boards.sweep() == 0  # finds the name
+    assert boards.sweep() == 1  # reads the board
+    assert store.list("new")[0]["company"] == "HRT"
+
+
+# -- links you give ------------------------------------------------------------
 def test_past_applications_are_never_queued_again(store):
     url = f"https://jobs.ashbyhq.com/acme/{U}"
     finder.record_past(store, [url])
-    finder.record_past(store, [url])
+    finder.record_past(store, url)  # one link without a list is fine too
     job_id, message = finder.add_link(store, url + "/application")
     assert "submitted" in message and store.get(job_id)["status"] == "submitted"
+
+
+def test_listing_a_job_as_applied_takes_it_out_of_the_queue(store, cfg):
+    item = finder.from_feed([row()], cfg.settings)[0]
+    job_id = finder.queue(store, item)
+    store.move(job_id, "approved", approved_hash="x")
+    finder.record_past(store, [item["url"]])
+    job = store.get(job_id)
+    assert (job["status"], job["approved_hash"]) == ("submitted", None)
+
+
+def test_a_bad_link_in_already_applied_says_where(store):
+    with pytest.raises(ValueError, match="already_applied"):
+        finder.record_past(store, ["acme"])
+
+
+@pytest.mark.parametrize("answer", [None, {}, {"title": None}, {"title": "X", "location": 5}])
+def test_pasting_a_link_works_when_the_details_do_not(store, monkeypatch, answer):
+    monkeypatch.setattr(finder, "fetch", lambda url, etag=None: (answer, None))
+    job_id, message = finder.add_link(store, "https://job-boards.greenhouse.io/acme/jobs/9")
+    assert message == "added" and store.get(job_id)["title"] == "Unknown role"
+
+
+def test_pasting_a_link_the_finder_queues_meanwhile(store, monkeypatch):
+    def describe(link):
+        store.add(link, company="Acme", title="Intern", url="https://x.example", source="feed")
+    monkeypatch.setattr(finder, "describe", describe)
+    job_id, message = finder.add_link(store, f"https://jobs.ashbyhq.com/acme/{U}")
+    assert job_id and message.startswith("already")
+
+
+def test_waiting_as_long_as_a_busy_site_asks():
+    def wait(value):
+        return finder._wait_asked(urllib.error.HTTPError("", 429, "", {"Retry-After": value} if value else {}, None))
+    assert wait("120") == 120 and wait("1") == 60 and wait(None) == 300 and wait("soon") == 300 and wait("9999999") == 86400
+    assert wait("Mon, 01 Jan 2024 00:00:00 GMT") == 60
