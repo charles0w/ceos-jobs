@@ -163,14 +163,19 @@ def _rehearse(cfg, link: str, out: Path | None) -> None:
     except urllib.error.URLError as err:
         raise Stop(network(err, "the job site").capitalize()) from err
     if out:
+        out.touch(mode=0o600)
         out.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(f"{report['company']}, {report['title']}\nResult: {report.get('result', report['prepared'])}"
-          + (f" ({report['note']})" if report["note"] else ""))
+    print(f"{report['company']}, {report['title']}")
+    # The site gets no real reply here, so "no confirmation" is the normal end of a rehearsal.
+    if report["would_send"] and report.get("result") in ("submitted", "check"):
+        print("It worked. The form was filled in and submitted, and the application was caught on this computer.")
+    else:
+        print(f"It did not get as far as submitting. {report['note']}")
     for a in report["answers"]:
         value = ", ".join(a["value"]) if isinstance(a["value"], list) else a["value"]
         print(f"  {'*' if a['required'] else ' '} {a['label'][:80]}: {value or '(blank)'}"
               + (" [sample, needs your answer]" if a["source"] == "sample" else ""))
-    print(f"Nothing was sent. {len(report['would_send'])} application request(s) caught.")
+    print("Nothing was sent.")
 
 
 def command(args) -> int:

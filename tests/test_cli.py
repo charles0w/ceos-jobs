@@ -276,6 +276,25 @@ def test_rehearse_checks_the_link_and_the_report_folder_first(run, cfg, tmp_path
     assert code == 1 and "does not exist" in said
 
 
+@pytest.mark.parametrize("change, hint, unwanted", [
+    (dict(result="check", note="Check your email.", would_send=[{}]), "It worked", "Check your email"),
+    (dict(result="submitted", note="", would_send=[{}]), "It worked", "None"),
+    (dict(result="failed", note="No choices appeared.", would_send=[]), "did not get as far as submitting. No choices appeared.", "It worked"),
+    (dict(prepared="yours", note="This site is not supported yet.", would_send=[]), "not supported yet", "It worked"),
+])
+def test_rehearsal_result_is_in_plain_words(run, cfg, monkeypatch, tmp_path, change, hint, unwanted):
+    from applybot import rehearse
+    row = dict(kind="checkboxes", required=True, source="sample")
+    report = dict(company="Acme", title="Intern",
+                  answers=[dict(row, label="Languages", value=["Python", "Go"]), dict(row, label="Why?", value=None)], **change)
+    report.setdefault("prepared", "questions")
+    monkeypatch.setattr(rehearse, "run", lambda *_: report)
+    code, said = run("rehearse", "https://example.com/1", "--json", tmp_path / "r.json")
+    assert code == 0 and hint in said and unwanted not in said
+    assert "Languages: Python, Go [sample" in said and "Why?: (blank)" in said and "Nothing was sent" in said
+    assert (tmp_path / "r.json").exists() and (os.name == "nt" or (tmp_path / "r.json").stat().st_mode & 0o77 == 0)
+
+
 def test_damaged_job_list(run, cfg):
     write("applybot.db", "this is not a database " * 50)
     code, said = run("add", "https://example.com/1")
