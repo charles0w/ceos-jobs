@@ -8,7 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from applybot import filters, finder, links, net
+from applybot import filters, finder, links, names, net
+from applybot.worker import Worker
 
 U = "7e0dafe8-3eec-442e-aa76-a4d84d779fb1"
 U2 = "8e0dafe8-3eec-442e-aa76-a4d84d779fb2"
@@ -101,9 +102,21 @@ def test_season(title, ok):
     ("Master Data Management Intern", True),
     ("Scrum Master Intern", True),
     ("Software Intern (Jackson, MS)", True),
+    ("Software Intern, Boston, MA/Remote", True),
+    ("Software Engineering Intern (B.S./M.S./Ph.D.)", True),
+    ("Software Intern - BS, MS or PhD", True),
+    ("Research Intern, B.S. or Ph.D.", True),
+    ("SWE Intern (BA/MA/PhD)", True),
+    ("Intern, All Degrees (Including PhD)", True),
+    ("Research Intern (M.S. or Ph.D.)", False),
 ])
 def test_degree(title, ok):
     assert filters.right_degree(title, "Bachelor's") is ok
+
+
+@pytest.mark.parametrize("title", ["Intern (B.S./M.S.)", "Intern - BS, MS or PhD", "Intern (BA/MA/PhD)", "Intern, MSc", "Intern, M.S. or Ph.D."])
+def test_masters_students_are_recognised_too(title):
+    assert filters.right_degree(title, "Master's")
 
 
 @pytest.mark.parametrize("title, ok", [
@@ -151,7 +164,10 @@ def test_what_counts_as_an_internship(title, kind, ok):
     ("London, New York", True), ("Toronto; Boston", True), ("Athens, GA", True),
     ("Toronto, ON", False), ("Toronto, CA", False), ("Berlin, DE", False), ("Bangalore, IN", False), ("Ghent, Belgium", False),
     ("Bogotá", False), ("Sparwood, BC", False), ("London", False), ("Ontario", False), ("Dublin, Ireland", False),
-    ("Remote", None), ("", None), ("Georgia", None),
+    ("Remote, Belarus", False), ("Reykjavik, Iceland", False), ("Remote in Moldova", False), ("Osaka", False),
+    ("Toronto, ON, CA", False), ("Pune, Maharashtra, IN", False), ("Munich, BY, DE", False),
+    ("Lebanon, NH", True), ("Peru, IN", True), ("San Jose, Santa Clara, CA", True), ("Vancouver, WA, USA", True),
+    ("Remote", None), ("", None), ("Georgia", None), ("Manchester", None), ("SF", None),
 ])
 def test_places(place, verdict):
     assert filters.in_us(place) is verdict
@@ -202,6 +218,64 @@ def test_a_new_feed_format_is_reported_not_ignored(cfg, rows):
 def test_skipped_companies_match_however_they_are_written(cfg):
     cfg.settings["skip_companies"] = ["acme inc", 42]
     assert finder.from_feed([row(company_name="Acme, Inc.")], cfg.settings) == []
+
+
+def test_one_unclear_place_keeps_a_job(cfg):
+    """Real rows say "SF; Toronto". Leaving those out would lose jobs in San Francisco."""
+    assert finder.from_feed([row(locations=["SF", "Toronto, ON, Canada"])], cfg.settings)
+    assert not finder.from_feed([row(locations=["Paris, France", "Remote in Belarus"])], cfg.settings)
+
+
+@pytest.mark.parametrize("change", [
+    dict(skip_companies="Jane Street"), dict(skip_companies=[""]), dict(skip_companies=[None, "!"]), dict(skip_companies=None),
+    dict(categories="Software"), dict(categories="Software, Quant"), dict(max_age_days="2"), dict(max_age_days=None),
+    dict(term=2027), dict(title_exclude=None), dict(degree=None),
+])
+def test_settings_typed_loosely_still_find_jobs(cfg, change):
+    s = {**cfg.settings, **change}
+    assert [i["company"] for i in finder.from_feed([row()], s)] == ["Acme"]
+
+
+def test_a_company_skipped_without_a_list_is_skipped(cfg):
+    s = {**cfg.settings, "skip_companies": "Jane Street"}
+    assert [i["company"] for i in finder.from_feed([row(), row(company_name="Jane Street")], s)] == ["Acme"]
+
+
+@pytest.mark.parametrize("key, value, says", [
+    ("max_age_days", "soon", "must be a number"), ("title_exclude", "(manager", "not a valid search pattern"),
+    ("us_only", "maybe", "must be true or false"), ("categories", [], "is empty"), ("watch", "stripe", "company names under"),
+    ("watch", {"workday": ["x"]}, "company names under"),
+])
+def test_a_mistake_in_settings_is_named_once_and_no_site_is_blamed(boards, cfg, store, key, value, says):
+    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/{b}/{U}", active=False) for b in "abcd"]
+    cfg.settings[key] = value
+    assert boards.sweep() == 0 and boards.sweep() == 0
+    said, = boards.log
+    assert key in said and says in said and boards.asked == [] and not store.meta("pause_ashby")
+
+
+def test_the_feed_may_label_a_degree_we_do_not_know(cfg):
+    assert finder.from_feed([row(degrees=["Incomplete"])], cfg.settings)
+
+
+# -- company names. Real pairs: (the board's title, the feed's name) ------------
+@pytest.mark.parametrize("own, feed, name", [
+    ("MORSE Corp Co-op Opportunities", "Meridian Partners", "MORSE Corp"),  # the feed is wrong
+    ("Kaon", "Echo Neurotechnologies", "Kaon"),
+    ("Baltimore Orioles", "Major League Baseball", "Baltimore Orioles"),
+    ("Internships", "E-gineering", "E-gineering"),                          # the title says nothing
+    ("Join Our Talent Community", "Axon", "Axon"),
+    ("2027 Summer Intern Program", "Endeavour", "Endeavour"),
+    ("DRW - University Jobs", "DRW", "DRW"),                                # the same, better written
+    ("CTC Campus - External, Not Advertised", "Chicago Trading Company", "Chicago Trading Company"),
+    ("KBRA", "Kroll Bond Rating Agency", "Kroll Bond Rating Agency"),
+    ("ŌURA", "Oura", "Oura"), ("Stack AV", "StackAV", "StackAV"),
+    ("Barnes & Thornburg Jobs", "", "Barnes & Thornburg"), ("Internships at Echodyne", "", "Echodyne"),
+    ("Rice University", "", "Rice University"), ("The Browser Company", "", "The Browser Company"),
+    ("", "Acme", "Acme"), ("Internships", "", ""),
+])
+def test_company_names(own, feed, name):
+    assert names.proper_name(own, feed) == name
 
 
 # -- reading over the network --------------------------------------------------
@@ -306,13 +380,18 @@ def ash(uuid=U, title="Software Engineer Intern", **kw):
                    location="San Francisco", address={"postalAddress": {"addressCountry": "United States"}}), **kw}
 
 
+RESOLVE = finder.resolve_board
+
+
 @pytest.fixture
 def boards(web, cfg, store, monkeypatch):
     """The three sites and the feed, at `web`. No waiting between requests."""
     monkeypatch.setattr(finder, "PAUSE", 0)
+    monkeypatch.setattr(finder, "WAIT", 60)
     monkeypatch.setattr(finder, "_board_url", lambda ats, board: f"{web.base}/{ats}/{board}")
-    monkeypatch.setattr(finder, "company_name", lambda ats, board: board.title())
-    monkeypatch.setattr(finder, "resolve_board", lambda link, company: link)
+    web.titles = {}
+    monkeypatch.setattr(finder, "company_name", lambda ats, board: web.titles.get(board, board.title()))
+    monkeypatch.setattr(finder, "resolve_board", lambda store, link, company: (link, True))
     cfg.settings["feed_url"] = web.base + "/feed"
     web.pages["/feed"] = [row()]
     web.log = []
@@ -484,23 +563,24 @@ def test_an_unlisted_job_is_not_offered(boards, cfg):
 def test_company_name_comes_from_the_board_page(monkeypatch):
     pages = {"https://jobs.ashbyhq.com/bt": b"<title>Barnes &amp; Thornburg Jobs</title>", "https://jobs.eu.lever.co/cirrus": b"<title>Cirrus</title>"}
     monkeypatch.setattr(finder, "get", lambda url, etag, limit=0: (200, {}, pages[url]) if url in pages else (404, {}, b""))
-    assert finder.company_name("ashby", "bt") == "Barnes & Thornburg"
-    assert finder.company_name("lever", "eu/cirrus") == "Cirrus"
-    assert finder.company_name("ashby", "relay-fi") == "Relay Fi"
+    name = lambda ats, board: finder._name_without_feed(ats, board, "")
+    assert name("ashby", "bt") == "Barnes & Thornburg"
+    assert name("lever", "eu/cirrus") == "Cirrus"
+    assert name("ashby", "relay-fi") == "Relay Fi"
 
 
 # -- company pages that hide the board -----------------------------------------
-def test_greenhouse_names_the_board_behind_a_company_page(monkeypatch):
+def test_greenhouse_names_the_board_behind_a_company_page(store, monkeypatch):
     def get(url, etag, limit=0):
         assert url == "https://boards.greenhouse.io/embed/job_app?token=8059837"
         return 301, {"Location": "https://job-boards.greenhouse.io/embed/job_app?for=wehrtyou&token=8059837"}, b""
     monkeypatch.setattr(finder, "get", get)
     monkeypatch.setattr(finder, "fetch", lambda url, etag=None: ({"id": 8059837}, None))
-    link = finder.resolve_board(links.parse("https://www.hudsonrivertrading.com/careers/job/?gh_jid=8059837"), "Hudson River Trading")
+    link, _ = finder.resolve_board(store, links.parse("https://www.hudsonrivertrading.com/careers/job/?gh_jid=8059837"), "HRT")
     assert link.board == "wehrtyou" and "for=wehrtyou&token=8059837" in link.apply_url
 
 
-def test_a_guessed_board_must_really_have_the_job(monkeypatch):
+def test_a_guessed_board_must_really_have_the_job(store, monkeypatch):
     monkeypatch.setattr(finder, "get", lambda url, etag, limit=0: (404, {}, b""))
     asked = []
 
@@ -511,17 +591,16 @@ def test_a_guessed_board_must_really_have_the_job(monkeypatch):
         return {"id": 6}, None
     monkeypatch.setattr(finder, "fetch", fetch)
     link = links.parse("https://www.janestreet.com/apply?gh_jid=5")
-    assert finder.resolve_board(link, "Jane Street").board == "janestreet"
-    assert finder.resolve_board(link, "Somebody Else").board is None
+    assert finder.resolve_board(store, link, "Jane Street")[0].board == "janestreet"
+    assert finder.resolve_board(store, link, "Somebody Else") == (link, True)
 
 
 def test_boards_behind_company_pages_are_learned_too(boards, store, monkeypatch):
     boards.pages["/feed"] = [row(url="https://hrt.example/jobs?gh_jid=77", company_name="HRT", terms=["Fall 2026"])]
     boards.pages["/greenhouse/wehrtyou"] = {"jobs": [gh(78)]}
     monkeypatch.setattr(finder, "find_board", lambda job_id, company: links.greenhouse("wehrtyou", job_id))
-    assert boards.sweep() == 0  # finds the name
-    assert boards.sweep() == 1  # reads the board
-    assert store.list("new")[0]["company"] == "HRT"
+    assert boards.sweep() == 1  # finds the name, then reads the board
+    assert store.list("new")[0]["company"] == "Acme Inc"  # the board's own name wins over one it shares nothing with
 
 
 def test_a_busy_greenhouse_is_left_alone_while_learning_names(boards, store, monkeypatch):
@@ -530,6 +609,219 @@ def test_a_busy_greenhouse_is_left_alone_while_learning_names(boards, store, mon
     monkeypatch.setattr(finder, "get", lambda url, etag: asked.append(url) or (429, {"Retry-After": "900"}, b""))
     boards.sweep()
     assert len(asked) == 1 and store.meta("pause_greenhouse") > time.time() + 800
+
+
+HIDDEN = [row(url=f"https://hrt.example/jobs?gh_jid=7{n}", company_name="HRT") for n in range(8)]
+
+
+@pytest.fixture
+def greenhouse(boards, monkeypatch):
+    """Greenhouse's redirect from a job number to its board. `greenhouse.answer` is what it says now."""
+    monkeypatch.setattr(finder, "resolve_board", RESOLVE)
+    boards.answer, boards.redirects = (429, {"Retry-After": "900"}, b""), []
+
+    def get(url, etag, limit=0):
+        boards.redirects.append(url)
+        if isinstance(boards.answer, Exception):
+            raise boards.answer
+        return boards.answer
+    monkeypatch.setattr(finder, "get", get)
+
+    def recover():
+        boards.answer = 301, {"Location": "https://job-boards.greenhouse.io/embed/job_app?for=hrt&token=1"}, b""
+        for n in range(8):
+            boards.pages[f"/greenhouse/hrt/7{n}"] = {"id": int(f"7{n}")}
+        boards.pages["/greenhouse/hrt"] = {"jobs": [gh(int(f"7{n}")) for n in range(8)]}
+    boards.recover = recover
+    return boards
+
+
+@pytest.mark.parametrize("trouble", [(429, {"Retry-After": "900"}, b""), (503, {}, b""), TimeoutError("timed out")])
+def test_a_job_whose_board_could_not_be_looked_up_is_repaired(greenhouse, cfg, store, trouble):
+    greenhouse.pages["/feed"], greenhouse.answer = HIDDEN, trouble
+    assert greenhouse.sweep() == 8
+    assert {j["note"] for j in store.list("yours")} == {finder.LATER} and not store.list("new")
+    if trouble != (503, {}, b"") and not isinstance(trouble, Exception):
+        assert len(greenhouse.redirects) == 1 and store.meta("pause_greenhouse") > time.time() + 800
+    greenhouse.recover()
+    store.set_meta("pause_greenhouse", 0)
+    greenhouse.later()
+    assert greenhouse.sweep() == 0
+    jobs = store.list("new")
+    assert len(jobs) == 8 and {(j["board"], j["note"]) for j in jobs} == {("hrt", "")}
+    assert all("for=hrt" in j["apply_url"] for j in jobs)
+    with store.db() as db:
+        assert not db.execute("SELECT 1 FROM boards WHERE board LIKE '#%'").fetchone()
+
+
+def test_a_pasted_link_is_repaired_even_without_feed_boards(greenhouse, cfg, store):
+    cfg.settings.update(watch_feed_boards=False, feed_url="")
+    job_id, _ = finder.add_link(store, HIDDEN[0]["url"])
+    assert store.get(job_id)["status"] == "yours"
+    greenhouse.recover()
+    store.set_meta("pause_greenhouse", 0)
+    greenhouse.sweep()
+    assert (store.get(job_id)["status"], store.get(job_id)["board"]) == ("new", "hrt")
+
+
+def test_a_repair_leaves_a_job_you_finished_alone(greenhouse, cfg, store):
+    job_id, _ = finder.add_link(store, HIDDEN[0]["url"])
+    store.move(job_id, "submitted")
+    greenhouse.recover()
+    store.set_meta("pause_greenhouse", 0)
+    greenhouse.sweep()
+    assert store.get(job_id)["status"] == "submitted"
+
+
+def test_a_board_that_can_not_be_found_goes_to_you(greenhouse, cfg, store):
+    cfg.settings["feed_url"] = ""
+    job_id, _ = finder.add_link(store, HIDDEN[0]["url"])
+    greenhouse.answer = 404, {}, b""
+    store.set_meta("pause_greenhouse", 0)
+    greenhouse.sweep()
+    assert Worker(cfg, store, headless=True).prepare(store.get(job_id)) == "yours"
+    assert "not supported" in store.get(job_id)["note"]
+
+
+def test_the_wrong_company_in_the_feed_does_not_reach_your_answers(boards, cfg, store):
+    link = "https://job-boards.greenhouse.io/morsecorpcoop/jobs/"
+    boards.pages["/feed"] = [row(url=link + "1", company_name="Meridian Partners")]
+    boards.pages["/greenhouse/morsecorpcoop"] = {"jobs": [gh(2, company_name="MORSE Corp Co-op Opportunities")]}
+    boards.titles["morsecorpcoop"] = "MORSE Corp Co-op Opportunities"
+    assert boards.sweep() == 2
+    assert {j["company"] for j in store.list("new")} == {"MORSE Corp"}
+
+
+def test_two_feed_names_for_one_board_ask_the_board(boards, store):
+    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/pivotal/{U}", company_name="Pivotal Aero", active=False),
+                             row(url=f"https://jobs.ashbyhq.com/pivotal/{U}", company_name="Pivotal Software", active=False)]
+    boards.pages["/ashby/pivotal"] = {"jobs": [ash()]}
+    assert boards.sweep() == 1
+    assert store.list("new")[0]["company"] == "Pivotal"
+
+
+@pytest.mark.parametrize("skip", ["Meridian Partners", "MORSE Corp", "morse"])
+def test_skipping_works_under_either_name(boards, cfg, skip):
+    cfg.settings["skip_companies"] = [skip]
+    boards.pages["/feed"] = [row(url="https://job-boards.greenhouse.io/morse/jobs/1", company_name="Meridian Partners")]
+    boards.pages["/greenhouse/morse"], boards.titles["morse"] = {"jobs": [gh(2, company_name="MORSE Corp")]}, "MORSE Corp"
+    assert boards.sweep() == 0
+
+
+def test_a_name_we_had_to_guess_is_not_remembered(boards, cfg, store, monkeypatch):
+    cfg.settings.update(feed_url="", watch={"ashby": ["bt"]})
+    boards.pages["/ashby/bt"] = {"jobs": [ash()]}
+    answers = [TimeoutError("timed out"), "Barnes & Thornburg Jobs"]
+
+    def title(ats, board):
+        if isinstance(answer := answers.pop(0), Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(finder, "company_name", title)
+    boards.sweep()
+    boards.pages["/ashby/bt"]["jobs"].append(ash(U2))
+    boards.later()
+    boards.sweep()
+    boards.pages["/ashby/bt"]["jobs"].append(ash("9" + U[1:]))
+    boards.later()
+    boards.sweep()  # a third question would find `answers` empty
+    assert sorted(j["company"] for j in store.list("new")) == ["Barnes & Thornburg", "Barnes & Thornburg", "Bt"]
+
+
+def test_labels_in_the_feed_also_count_on_the_board(boards, cfg, store):
+    ids = [f"{n}{U[1:]}" for n in range(5)]
+    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/acme/{i}", **labels) for i, labels in zip(ids, (
+        dict(degrees=["PhD"]), dict(terms=["Fall 2027"]), dict(category="Hardware"), dict(active=False)))]
+    boards.pages["/ashby/acme"] = {"jobs": [ash(i) for i in ids]}
+    assert boards.sweep() == 2
+    assert {j["job_id"] for j in store.list("new")} == set(ids[3:])
+    cfg.settings["degree"] = "PhD"  # what is left out follows your settings
+    assert boards.sweep() == 1
+
+
+def test_unknown_season_counts_on_boards_too(boards, cfg):
+    cfg.settings["unknown_season"] = False
+    boards.pages["/feed"] = [row(active=False)]
+    boards.pages["/ashby/acme"] = {"jobs": [ash(U), ash(U2, title="Software Intern, Summer 2027")]}
+    assert boards.sweep() == 1
+
+
+def test_a_company_you_stop_watching_is_not_asked_again(boards, cfg):
+    cfg.settings.update(feed_url="", watch={"ashby": ["acme"]})
+    boards.sweep()
+    cfg.settings["watch"] = {}
+    boards.later()
+    boards.sweep()
+    assert boards.asked.count("/ashby/acme") == 1
+
+
+def test_a_slow_site_does_not_hold_up_the_others(boards, cfg, monkeypatch):
+    monkeypatch.setattr(finder, "WAIT", 0.3)
+    cfg.settings["watch"] = {"ashby": ["acme"]}
+    go_on = threading.Event()
+    boards.pages["/feed"] = [row(url=f"https://jobs.lever.co/slow/{U2}", active=False)]
+    boards.pages["/lever/slow"] = lambda h: (go_on.wait(20), h.reply(200, json.dumps([dict(
+        text="Software Intern", hostedUrl=f"https://jobs.lever.co/slow/{U2}", createdAt=time.time() * 1000)]).encode()))
+    boards.pages["/ashby/acme"] = {"jobs": []}
+    began = time.monotonic()
+    boards.sweep()
+    boards.pages["/ashby/acme"] = {"jobs": [ash()]}
+    boards.later()
+    assert boards.sweep() == 1 and time.monotonic() - began < 5
+    assert boards.asked.count("/ashby/acme") == 2 and boards.asked.count("/feed") == 2
+    assert boards.asked.count("/lever/slow") == 1  # never asked twice at once
+    go_on.set()
+    monkeypatch.setattr(finder, "WAIT", 5)
+    for _ in range(50):
+        if boards.sweep():  # what the slow one found is counted when it comes
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the slow site's job never came")
+
+
+def test_your_companies_come_before_the_rest_of_the_same_site(boards, cfg, monkeypatch):
+    cfg.settings["watch"] = {"lever": ["mine"]}
+    boards.pages["/feed"] = [row(url=f"https://jobs.lever.co/l{n}/{U}", active=False) for n in range(4)]
+    boards.sweep()
+    asked = [p for p in boards.asked if "lever" in p]
+    assert len(asked) == 5 and asked[0] == "/lever/mine"
+
+
+def test_a_site_that_fails_every_other_time_is_left_alone(boards, monkeypatch):
+    boards.pages["/feed"] = [row(url=f"https://jobs.lever.co/l{n:02}/{U}", active=False) for n in range(40)]
+    real, asked = finder.read_board, []
+
+    def read(ats, board, etag=None):
+        if ats != "lever":
+            return real(ats, board, etag)
+        asked.append(board)
+        if len(asked) % 2:
+            raise TimeoutError("timed out")
+        return [], None
+    monkeypatch.setattr(finder, "read_board", read)
+    boards.sweep()
+    assert len(asked) < 12 and "lever: not reachable" in boards.log[-1]
+
+
+def test_our_own_mistake_is_not_blamed_on_the_site(boards, store, monkeypatch):
+    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/{b}/{U}", active=False) for b in "abcde"]
+    for b in "abcde":
+        boards.pages[f"/ashby/{b}"] = {"jobs": [ash()]}
+    monkeypatch.setattr(finder, "pick", lambda items, s: 1 / 0)
+    boards.sweep()
+    assert len(boards.log) == 5 and all("ZeroDivisionError" in line for line in boards.log)
+    assert not store.meta("pause_ashby")
+
+
+def test_requests_to_one_site_are_spaced_out_across_threads(monkeypatch):
+    monkeypatch.setattr(finder, "PAUSE", 0.05)
+    monkeypatch.setitem(finder._free_at, "lever", 0.0)
+    times = []
+    threads = [threading.Thread(target=lambda: (finder._take_turn("lever"), times.append(time.monotonic()))) for _ in range(5)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert max(times) - min(times) >= 0.19
 
 
 # -- links you give ------------------------------------------------------------

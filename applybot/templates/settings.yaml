@@ -7,7 +7,7 @@ us_only: true
 max_age_days: 2            # ignore older postings when finding jobs automatically
 title_include: ""          # optional regular expression a title must match
 title_exclude: ""          # optional regular expression a title must not match, like "manager|marketing"
-skip_companies: []
+skip_companies: []         # their names, as the feed or their own job page writes them
 already_applied: []        # links to jobs you applied to before using this, so they are never queued
 
 # Where to look. The shared feed lists a job a few hours after the employer posts it. The company boards
