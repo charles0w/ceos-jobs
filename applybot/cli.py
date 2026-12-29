@@ -1,7 +1,8 @@
-"""applybot init | check | find | add <link> | run"""
+"""applybot init | check | find | add <link> | rehearse <link> | run"""
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import threading
 import time
@@ -44,6 +45,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("find", help="list matching jobs without queueing them")
     p = sub.add_parser("add", help="queue one or more job links")
     p.add_argument("links", nargs="+")
+    p = sub.add_parser("rehearse", help="fill and submit a real form without sending anything")
+    p.add_argument("link")
+    p.add_argument("--json", type=Path, help="also write the full report, including what would have been sent")
     sub.add_parser("run", help="find, fill, and submit what you approve")
     args = parser.parse_args(argv)
 
@@ -54,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         cfg = config.load()
         trouble = config.problems(cfg)
-        if args.command in ("check", "run") and trouble:
+        if args.command in ("check", "run", "rehearse") and trouble:
             print("Fix these first:\n" + "\n".join(f"  - {t}" for t in trouble))
             return 1
         if args.command == "check":
@@ -72,6 +76,18 @@ def main(argv: list[str] | None = None) -> int:
             for i in sorted(items, key=lambda i: -(i["posted_at"] or 0)):
                 print(f"{i['company']} | {i['title']} | {'; '.join(i['places'])} | {i['url']}")
             print(f"{len(items)} matching jobs")
+            return 0
+        if args.command == "rehearse":
+            from . import rehearse
+            report = rehearse.run(cfg, args.link)
+            if args.json:
+                args.json.write_text(json.dumps(report, indent=2))
+            print(f"{report['company']}, {report['title']}\nResult: {report.get('result', report['prepared'])}"
+                  + (f" ({report['note']})" if report["note"] else ""))
+            for a in report["answers"]:
+                print(f"  {'*' if a['required'] else ' '} {a['label'][:80]}: {a['value'] or '(blank)'}"
+                      + (" [sample, needs your answer]" if a["source"] == "sample" else ""))
+            print(f"Nothing was sent. {len(report['would_send'])} application request(s) caught.")
             return 0
         store = Store(cfg.home / "applybot.db")
         finder.record_past(store, cfg.settings["already_applied"] or [])

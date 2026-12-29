@@ -50,8 +50,8 @@ def refresh_waiting(cfg: Config, store: Store) -> None:
 
 
 class Worker:
-    def __init__(self, cfg: Config, store: Store, headless: bool | None = None):
-        self.cfg, self.store = cfg, store
+    def __init__(self, cfg: Config, store: Store, headless: bool | None = None, guard=None):
+        self.cfg, self.store, self.guard = cfg, store, guard  # guard: see rehearse.py
         self.headless = bool(os.environ.get("APPLYBOT_HEADLESS")) if headless is None else headless
         self.shots = cfg.home / "screenshots"
         self.shots.mkdir(exist_ok=True)
@@ -87,9 +87,13 @@ class Worker:
 
     def _submitting_page(self):
         def start():
-            return self.pw.chromium.launch_persistent_context(
+            context = self.pw.chromium.launch_persistent_context(
                 str(self.cfg.home / "browser"), headless=self.headless,
-                viewport={"width": 1100, "height": 900}, **self._launch_options())
+                viewport={"width": 1100, "height": 900},
+                **({"service_workers": "block"} if self.guard else {}), **self._launch_options())
+            if self.guard:
+                self.guard.attach(context)
+            return context
         if self.window is None:
             self.window = start()
         try:
