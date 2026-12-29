@@ -168,7 +168,7 @@ class Answer:
     required: bool
     options: list[str]
     value: str | list[str] | None  # None means nobody has answered it
-    source: str                    # profile | answers.yaml | saved | you | blank
+    source: str                    # profile | answers.yaml | saved | you | cleared (by you) | blank
 
     def dump(self) -> dict:
         return asdict(self)

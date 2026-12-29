@@ -20,6 +20,7 @@ from playwright.sync_api import sync_playwright
 
 from . import config, finder, links
 from .answers import missing
+from .net import BadReply
 from .store import Store
 
 # Everything that a bad connection or a surprising reply can raise.
@@ -38,6 +39,8 @@ def network(err: Exception, what: str) -> str:
                 "`Install Certificates.command` in the Python folder under Applications.")
     if isinstance(err, http.client.HTTPException):
         return f"the connection to {what} stopped halfway. Try again in a moment."
+    if isinstance(err, BadReply):
+        return f"{what} sent something I can't read"
     if isinstance(err, OSError):  # includes URLError and timeouts
         return f"could not reach {what}. Are you online?"
     return f"{what} sent something I can't read"
@@ -67,7 +70,7 @@ def browser_trouble(settings: dict) -> str | None:
 
 
 def no_screen() -> bool:
-    return sys.platform.startswith("linux") and not os.environ.get("APPLYBOT_HEADLESS") \
+    return sys.platform.startswith("linux") and not config.wants_headless() \
         and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
@@ -98,7 +101,9 @@ def _run(cfg, store) -> None:
             time.sleep(30)
 
     threading.Thread(target=look, daemon=True).start()
-    print(f"Review applications at http://localhost:{port}  (Ctrl+C to stop)")
+    # Not "localhost": another program may answer to that name over IPv6.
+    print(f"Review applications at http://127.0.0.1:{port}  (Ctrl+C to stop)\n"
+          "The first round of job boards takes about five minutes.")
     with Worker(cfg, store) as worker:
         failures = 0
         while True:
@@ -224,7 +229,7 @@ def command(args) -> int:
         if args.command == "run":
             port = cfg.settings["port"]
             if taken(port):
-                raise Stop(f"Port {port} is in use. If applybot is already running, open http://localhost:{port}. "
+                raise Stop(f"Port {port} is in use. If applybot is already running, open http://127.0.0.1:{port}. "
                            "If not, set another port in settings.yaml.")
         if args.command != "rehearse" and no_screen():
             trouble.append("no screen found, so there is nowhere to show the application forms. Run this on a computer "

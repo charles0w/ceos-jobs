@@ -171,7 +171,7 @@ def run(cfg: Config, url: str) -> dict:
     """Read, fill and submit one job inside the guard. Uses a throwaway queue, never your real one."""
     from .worker import Worker
 
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         private = Config(Path(folder), cfg.profile, cfg.answers, cfg.settings)
         for entry in cfg.profile.get("resumes") or []:  # keep relative résumé paths working
             entry_path = Path(entry["path"]).expanduser()

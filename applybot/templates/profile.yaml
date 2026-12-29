@@ -16,7 +16,7 @@ identity:
   state:            # full name, e.g. California
   state_code:       # e.g. CA
   zip:              # in quotes if it starts with 0, e.g. "02139"
-  country: United States
+  country:          # e.g. United States
 
 # Each is true or false. These are about the United States only; other countries are always asked.
 work:

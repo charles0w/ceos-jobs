@@ -15,8 +15,9 @@ from . import links
 TEMPLATES = Path(__file__).parent / "templates"
 FILES = ("profile.yaml", "answers.yaml", "settings.yaml")
 BOARDS = ("greenhouse", "ashby", "lever")
-YES_NO = {"work": ("us_authorized", "us_citizen", "needs_sponsorship", "over_18"),
-          "availability": ("relocate", "in_person")}
+YES_NO = {"work": ("us_authorized", "us_citizen", "permanent_resident", "us_person", "needs_sponsorship",
+                   "needs_sponsorship_now", "over_18"),
+          "education": ("enrolled",), "availability": ("relocate", "in_person")}
 RESUME_TYPES = (".pdf", ".doc", ".docx", ".txt", ".rtf")
 # Codes a terminal adds for keys like the arrows, and half characters. You can't see them, but a form would get them.
 STRAY = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
@@ -26,6 +27,10 @@ FEED = {"categories": ("Software", "AI/ML/Data", "Quant", "Hardware", "Product")
 TERM = re.compile(r"(spring|summer|fall|autumn|winter)\s+(20\d\d)", re.I)
 # How the person started us, so the commands we suggest work when pasted.
 COMMAND = "uv run applybot" if os.environ.get("UV_RUN_RECURSION_DEPTH") else "applybot"
+
+
+def wants_headless() -> bool:
+    return os.environ.get("APPLYBOT_HEADLESS", "").strip().lower() not in ("", "0", "false", "no")
 
 
 def home() -> Path:
@@ -307,7 +312,7 @@ def _number(key: str, value, wrong: list[str]):
         wrong.append(f"settings.yaml: {key} must be a number, not {value!r}")
     elif key == "port" and not (isinstance(number, int) and 1024 <= number <= 65535):
         wrong.append("settings.yaml: port must be a whole number from 1024 to 65535")
-    elif key in ("feed_minutes", "watch_minutes") and number < 5:
+    elif key in ("feed_minutes", "watch_minutes", "feed_boards_minutes") and number < 5:
         wrong.append(f"settings.yaml: {key} must be 5 or more, so we don't overload the sites")
     return number
 
@@ -322,8 +327,8 @@ def _watch(value, wrong: list[str]) -> dict:
         if ats not in BOARDS:
             wrong.append(f"settings.yaml: watch can only check {', '.join(BOARDS)}, not {ats}")
         for board in out[ats]:
-            if not re.fullmatch(r"[\w.%-]+", board):
-                wrong.append(f"settings.yaml: watch, {ats}: use only the company's name from its link, not {board!r}")
+            if not re.fullmatch(r"(eu/)?[\w. %-]+", links.board_name(ats, board)):
+                wrong.append(f"settings.yaml: watch, {ats}: use the company's name from its link, or the link, not {board!r}")
     return out
 
 

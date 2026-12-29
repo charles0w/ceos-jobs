@@ -25,6 +25,16 @@ class Link:
     key: str  # identity used for de-duplication
 
 
+def board_name(ats: str, text: str) -> str:
+    """The board name as the site spells it, from a name or a pasted link to the board."""
+    text = str(text).strip().rstrip("/")
+    if "://" in text:
+        at = urlsplit(text)
+        text = ("eu/" if at.hostname == "jobs.eu.lever.co" else "") + at.path.strip("/").split("/")[0]
+    text = unquote(text)
+    return text if ats == "lever" else text.lower()  # only Lever cares about capitals
+
+
 def greenhouse(board: str, job_id: str, eu: bool = False) -> Link:
     url = f"https://job-boards.{'eu.' if eu else ''}greenhouse.io/embed/job_app?for={board}&token={job_id}"
     return Link("greenhouse", board, job_id, url, f"greenhouse:{job_id}")

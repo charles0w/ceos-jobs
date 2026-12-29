@@ -12,12 +12,15 @@ from playwright.sync_api import sync_playwright
 
 from . import form, links
 from .answers import Resolver, drop_job_dates, missing
-from .config import Config, ConfigError
+from .config import Config, ConfigError, wants_headless
 from .rehearse import Guard
 from .store import Store, file_hash, plan_hash
 
 
 VIEW = {"width": 1100, "height": 900}
+
+
+MAYBE_SENT = "This may already have been sent. Check your email before you apply again."
 
 
 def midnight() -> float:
@@ -70,26 +73,28 @@ def _why(err: Exception) -> str:
     return f"{type(err).__name__}: {(str(err).splitlines() or [''])[0]}"
 
 
+def _still(job: dict, note: str) -> str:
+    """A job that may already have gone out keeps saying so, whatever happens to it next."""
+    return f"{note} {MAYBE_SENT}" if MAYBE_SENT in job["note"] else note
+
+
 def refresh_waiting(cfg: Config, store: Store) -> None:
     """After you save an answer, fill it in on other applications waiting for the same question."""
     for job in store.list("questions"):
-        r = Resolver(cfg.profile, cfg.answers, store.saved(), job["company"], job["location"])
-        changed = False
-        for a in missing(job["answers"]):
-            new = r.answer(form.Field(a["label"], a["kind"], a["required"], a["options"]))
-            if new.value is not None and _fits(new.kind, new.value):
-                a["value"], a["source"], changed = new.value, new.source, True
-        if changed:
-            store.move(job["id"], "questions" if missing(job["answers"]) else "ready",
-                       only_from=("questions",), answers=job["answers"])
+        fields = [form.Field(a["label"], a["kind"], a["required"], a["options"], int(a["key"].rsplit("#", 1)[1]))
+                  for a in job["answers"]]
+        answers = resolve(cfg, store, job, fields)
+        if answers != job["answers"]:
+            store.move(job["id"], "questions" if missing(answers) else "ready",
+                       only_from=("questions",), as_of=job["updated_at"], answers=answers)
 
 
 class Worker:
     def __init__(self, cfg: Config, store: Store, headless: bool | None = None, guard=None):
         self.cfg, self.store, self.guard = cfg, store, guard  # guard: see rehearse.py
-        self.headless = bool(os.environ.get("APPLYBOT_HEADLESS")) if headless is None else headless
+        self.headless = wants_headless() if headless is None else headless
         self.shots = cfg.home / "screenshots"
-        self.shots.mkdir(exist_ok=True)
+        self.shots.mkdir(mode=0o700, exist_ok=True)
         self.reader = self.window = None  # hidden browser for reading, visible one for submitting
         self.open_pages: dict[int, object] = {}
         # If we died around a submit, we cannot know whether it went through. Ask, never retry.
@@ -203,18 +208,15 @@ class Worker:
         return status
 
     def _fail(self, job: dict, note: str, was: str) -> str:
-        self.store.move(job["id"], "failed", only_from=(was,), note=note, approved_hash=None)
+        self.store.move(job["id"], "failed", only_from=(was,), as_of=job["updated_at"], note=_still(job, note),
+                        approved_hash=None)
         return "failed"
 
     # -- step 2: submit exactly what was approved -----------------------------
     def submit(self, job: dict) -> str:
-        for a in job["answers"]:  # what you approved as blank stays blank if the form has to be read again
-            if a["value"] in form.BLANK:
-                a["source"] = "cleared"
-        if not self.store.move(job["id"], "approved", only_from=("approved",), answers=job["answers"]):
-            return "skipped"
         resume = Path(job["resume"])
         if not job["approved_hash"] or missing(job["answers"]) or not resume.exists() \
+                or len({a["key"] for a in job["answers"]}) != len(job["answers"]) \
                 or plan_hash(job["answers"], file_hash(resume)) != job["approved_hash"]:
             return self._again(job, "Your résumé or answers changed after you approved. Please review again.")
         page, keep, pressed = self._submitting_page(), False, False
@@ -267,7 +269,7 @@ class Worker:
                 return self._hand_over(job, page, "Not submitted: " + "; ".join(trouble.values()) +
                                        ". Fix it and submit in the browser window, then mark it submitted here.")
             # The gate. Only an approved job can pass, and only once.
-            if not self.store.move(job["id"], "submitting", only_from=("approved",)):
+            if not self.store.move(job["id"], "submitting", only_from=("approved",), as_of=job["updated_at"]):
                 return "skipped"
             pressed = True
             result, words = form.press_submit(page, button)
@@ -278,10 +280,10 @@ class Worker:
             keep = True
             if result == "blocked":
                 return self._hand_over(job, page, "The site wants a CAPTCHA or an emailed code. "
-                                                  "Finish in the browser window, then mark it submitted here.")
+                                                  "Finish in the browser window, then mark it submitted here.", pressed)
             if result == "rejected":
                 return self._hand_over(job, page, f"The site flagged one or more answers{': ' + words if words else ''}. "
-                                                  "Fix them in the browser window.")
+                                                  "Fix them in the browser window.", pressed)
             self.open_pages[job["id"]] = page
             self.store.move(job["id"], "check", note=(
                 f"The site did not accept it, and said: {words}" if result == "refused" else
@@ -306,7 +308,8 @@ class Worker:
         return f.kind != a["kind"] or f.options != a["options"] or (f.required and not a["required"])
 
     def _again(self, job: dict, note: str) -> str:
-        self.store.move(job["id"], "new", only_from=("approved",), note=note, approved_hash=None)
+        self.store.move(job["id"], "new", only_from=("approved",), as_of=job["updated_at"], note=_still(job, note),
+                        approved_hash=None)
         return "new"
 
     def _follow_up(self, job: dict, page, fields) -> str:
@@ -315,13 +318,17 @@ class Worker:
         answers = [plan.pop(a["key"], a) for a in resolve(self.cfg, self.store, job, fields)] + list(plan.values())
         self._shot(page, job, "preview")
         status = "questions" if missing(answers) else "ready"
-        self.store.move(job["id"], status, only_from=("approved",), answers=answers, approved_hash=None,
-                        note="Not submitted: one of your answers brought up another question. Please review again.")
+        self.store.move(job["id"], status, only_from=("approved",), as_of=job["updated_at"], answers=answers,
+                        approved_hash=None, note=_still(job, "Not submitted: one of your answers brought up another "
+                                                             "question. Please review again."))
         return status
 
-    def _hand_over(self, job: dict, page, note: str) -> str:
+    def _hand_over(self, job: dict, page, note: str, pressed: bool = False) -> str:
         self.open_pages[job["id"]] = page
-        self.store.move(job["id"], "yours", only_from=("approved", "submitting"), note=note)
+        if pressed:
+            self.store.move(job["id"], "yours", only_from=("submitting",), note=note)
+        else:
+            self.store.move(job["id"], "yours", only_from=("approved",), as_of=job["updated_at"], note=_still(job, note))
         return "yours"
 
     def _shot(self, page, job: dict, name: str = "after") -> None:

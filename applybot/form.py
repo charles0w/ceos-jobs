@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
-from .answers import Field
+from .answers import Field, norm
 
-SCAN = (Path(__file__).parent / "scan.js").read_text()
+SCAN = (Path(__file__).parent / "scan.js").read_text(encoding="utf-8")
 OPTION = '[role="option"]:visible, .select__option:visible'
 SUBMIT = re.compile(r"^\s*submit( application| your application)?\s*$", re.I)
 # "Thank you for your interest" is not here: refusals say it too.
@@ -102,9 +103,12 @@ class Saves:
 
 def read(page) -> list[Field]:
     """Every question on the page, with the choices each dropdown offers."""
-    fields = []
+    fields, seen = [], Counter()
     for raw in page.evaluate(SCAN):
         f = Field(**raw)
+        # Counted here, by the same text the key uses: "Other:" and "Other" must not become one question.
+        f.n = seen[norm(f.label)]
+        seen[norm(f.label)] += 1
         if f.kind == "combobox":
             f.options = _choices(page, f)
             if f.options and _is_multi(page, f):

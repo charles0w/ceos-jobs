@@ -61,6 +61,8 @@ def interview(ask, say) -> str:
         typed = asked(f"{question}{' [yes/no]' if kind == 'yes/no' else ''}: ")
         while kind == "yes/no" and typed and typed.lower() not in ("y", "yes", "n", "no"):
             typed = asked("  Please type yes or no, or press Enter to skip: ")
+        if key == "country":
+            typed = typed or "United States"
         if typed:
             facts[section, key] = (typed.lower() in ("y", "yes") if kind == "yes/no" else typed if kind == "text"
                                    else [part.strip() for part in typed.split(";") if part.strip()])

@@ -38,7 +38,7 @@
   const markedRequired = box => !!box && [...box.querySelectorAll('label,legend')].some(l => /(^|[_\s-])required/i.test(l.className));
 
   document.querySelectorAll('[data-applybot]').forEach(el => el.removeAttribute('data-applybot'));
-  const out = [], seen = new Set(), counts = {};
+  const out = [], seen = new Set();
   let serial = 0;
   const tag = els => { serial++; els.forEach(el => el.setAttribute('data-applybot', String(serial))); return `[data-applybot="${serial}"]`; };
   // A question drawn as several boxes is tagged on each of them, in the order of its options.
@@ -46,8 +46,7 @@
     const label = strip(raw);
     // A question we cannot read must reach you, never slip through as an optional blank.
     if (!label) return push(els, '(question with no label, see the preview)', kind, kind !== 'file', options);
-    const id = label.toLowerCase(); counts[id] = counts[id] || 0;
-    out.push({label, kind, required: required || starred(raw), options, n: counts[id]++, selector: tag([els].flat())});
+    out.push({label, kind, required: required || starred(raw), options, selector: tag([els].flat())});
   };
 
   const controls = [...document.querySelectorAll('input,select,textarea,[contenteditable=true]')].filter(el =>

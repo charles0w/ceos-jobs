@@ -154,7 +154,7 @@ def test_yes_and_no(cfg):
     ("settings.yaml", "term:\n", "term is empty"),
     ("settings.yaml", "watch:\n  workday: [intel]\n", "can only check"),
     ("settings.yaml", "watch: stripe\n", "needs company names"),
-    ("settings.yaml", "watch:\n  ashby: [https://jobs.ashbyhq.com/replit]\n", "only the company's name"),
+    ("settings.yaml", "watch:\n  ashby: ['replit, notion']\n", "use the company's name"),
     ("settings.yaml", "already_applied: [https://jobs.ashbyhq.com/replit]\n", "already_applied"),
 ])
 def test_mistakes_are_explained(run, cfg, name, text, hint):
@@ -453,7 +453,8 @@ def test_interview_writes_a_working_profile(run, tmp_path, monkeypatch):
     cfg = config.load()
     assert cfg.profile["identity"]["last_name"] == "No" and cfg.profile["identity"]["zip"] == "02134"
     assert cfg.profile["identity"]["linkedin"] is None and cfg.profile["identity"]["country"] == "United States"
-    assert cfg.profile["work"] == dict(us_authorized=True, us_citizen=True, needs_sponsorship=False, over_18=None)
+    assert {k: v for k, v in cfg.profile["work"].items() if v is not None} == dict(
+        us_authorized=True, us_citizen=True, needs_sponsorship=False)
     edu = cfg.profile["education"]
     assert edu["school"] == 'UC "Berkeley": EECS # 1' and edu["degree"] == ["Bachelor's Degree", "Bachelor's"]
     assert (edu["gpa"], edu["graduation"], edu["graduation_month"], edu["graduation_year"]) == ("3.80", ["May 2028"], "May", "2028")
@@ -525,8 +526,10 @@ def test_every_question_has_a_place_in_the_template():
 
 
 def test_skipping_everything_leaves_the_template(tmp_path):
-    assert yaml.safe_load(ask.interview(lambda _: "", lambda _: None)) == \
-        yaml.safe_load((config.TEMPLATES / "profile.yaml").read_text(encoding="utf-8"))
+    template = yaml.safe_load((config.TEMPLATES / "profile.yaml").read_text(encoding="utf-8"))
+    assert template["identity"]["country"] is None  # never assumed. The interview says what Enter means
+    template["identity"]["country"] = "United States"
+    assert yaml.safe_load(ask.interview(lambda _: "", lambda _: None)) == template
 
 
 def test_unclear_yes_or_no_is_asked_again():

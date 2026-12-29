@@ -49,7 +49,6 @@ class Store:
     def __init__(self, path: Path):
         self.path = path
         self.local = threading.local()  # how long this thread waits for another program
-        self.handed_out: dict[int, float] = {}  # approved jobs the worker took, and as of when
         path.touch(mode=0o600)  # private before anything is written; SQLite's side files copy this
         path.chmod(0o600)
         with self.db() as db:
@@ -139,20 +138,16 @@ class Store:
     def next(self, status: str) -> dict | None:
         """Links you pasted come first, then the newest postings."""
         with self.db() as db:
-            job = self._job(db.execute(
+            return self._job(db.execute(
                 "SELECT * FROM jobs WHERE status=? ORDER BY source='you' DESC, COALESCE(posted_at, found_at) DESC"
                 " LIMIT 1", (status,)).fetchone())
-        if job and status == "approved":
-            self.handed_out[job["id"]] = job["updated_at"]
-        return job
 
     def move(self, job_id: int, to: str, *, only_from: tuple[str, ...] | None = None,
              as_of: float | None = None, **fields) -> bool:
         """Change status in one atomic step. False when the job was no longer where we thought.
 
-        `as_of` is the `updated_at` of the copy you worked from. It also refuses when anything changed since.
-        Without it, an approved job must still be the copy that `next` handed out: the worker may be filling in
-        answers that you stopped, corrected and approved again in the meantime."""
+        `as_of` is the `updated_at` of the copy you worked from. It also refuses when anything changed since:
+        while the worker fills in a form, you may stop it, correct an answer and approve again."""
         fields = {**fields, "status": to}
         if "answers" in fields:
             fields["answers"] = json.dumps(fields["answers"])
@@ -165,9 +160,6 @@ class Store:
         if as_of is not None:
             where += " AND updated_at=?"
             args.append(as_of)
-        elif job_id in self.handed_out:
-            where += " AND (status!='approved' OR updated_at=?)"
-            args.append(self.handed_out[job_id])
         with self.db(write=True) as db:
             return db.execute(f"UPDATE jobs SET {sets} WHERE {where}", args).rowcount == 1
 
@@ -184,7 +176,7 @@ class Store:
                 "SELECT id, title, status FROM jobs WHERE lower(company)=lower(?) AND id!=?"
                 " AND status IN ('submitted','check','submitting')", (company, except_id))]
 
-    def saved(self) -> dict:
+    def saved(self) -> dict[str, str | list[str]]:
         with self.db() as db:
             return {r["scope"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM saved")}
 

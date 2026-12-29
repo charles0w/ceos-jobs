@@ -5,7 +5,7 @@ import pytest
 
 from applybot import config, form
 from applybot.store import file_hash, plan_hash
-from applybot.worker import Worker
+from applybot.worker import MAYBE_SENT, Worker
 
 HEAD = """<!doctype html><title>Form</title><style>[hidden]{display:none}</style>
 <script>
@@ -55,8 +55,9 @@ def approve(store, job_id, **by_label):
     job = store.get(job_id)
     for a in job["answers"]:
         if a["label"] in by_label:
-            a["value"] = by_label[a["label"]]
-            a["source"] = "you" if a["value"] else "blank"  # as the review page does
+            a["value"], a["source"] = by_label[a["label"]], "you"
+        if not a["value"]:
+            a["source"] = "cleared"  # as the review page does
     store.move(job_id, "approved", answers=job["answers"], approved_hash=plan_hash(job["answers"], file_hash(job["resume"])))
 
 
@@ -408,6 +409,29 @@ def test_answers_you_cleared_stay_cleared(try_form, worker, store, site):
     job = try_form(NAME + RESUME + field("GPA", '<input id="gpa">') + BUTTON, step=changed, GPA=None)
     assert {a["label"]: a["value"] for a in try_form.prepared["answers"]}["GPA"] == "3.8"
     assert job["status"] == "ready" and {a["label"]: a["value"] for a in job["answers"]}["GPA"] is None
+
+
+def test_questions_that_differ_only_in_punctuation_stay_apart(try_form):
+    job = try_form(NAME + RESUME + field("If other, please specify", '<input id="o1">')
+                   + field("If other please specify:", '<input id="o2">') + BUTTON,
+                   **{"If other, please specify": "One", "If other please specify:": "Two"})
+    assert len({a["key"] for a in job["answers"]}) == 4 and job["status"] == "submitted"
+    assert "One" in str(try_form.sent()[0]) and "Two" in str(try_form.sent()[0])
+
+
+def test_two_answers_under_one_key_are_never_sent(try_form, worker, store):
+    def tamper(job):
+        answers = job["answers"] + [dict(job["answers"][0], label="First-Name", value="Eve")]
+        store.move(job["id"], "approved", answers=answers, approved_hash=plan_hash(answers, file_hash(job["resume"])))
+        assert worker.submit(store.get(job["id"])) == "new"
+    assert try_form(NAME + RESUME + BUTTON, step=tamper)["status"] == "new" and try_form.sent() == []
+
+
+def test_a_job_that_may_have_been_sent_keeps_saying_so(try_form, worker, store):
+    def broken(job):
+        store.move(job["id"], "approved", note=MAYBE_SENT)
+        assert worker.submit({**store.get(job["id"]), "apply_url": "http://127.0.0.1:1/"}) == "failed"
+    assert MAYBE_SENT in try_form(NAME + RESUME + BUTTON, step=broken)["note"]
 
 
 # -- what the site says after pressing -------------------------------------------------

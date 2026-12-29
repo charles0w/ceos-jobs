@@ -167,13 +167,14 @@ def test_an_approval_given_while_the_old_one_was_being_filled_in_is_not_used(sto
     what stands in the browser window is not what you approved."""
     job_id = put(store)
     store.move(job_id, "approved", answers=[{"value": "old"}], approved_hash="a")
-    assert store.next("approved")["answers"] == [{"value": "old"}]
+    handed_out = store.next("approved")
     store.move(job_id, "ready", as_of=store.get(job_id)["updated_at"], approved_hash=None)
     store.move(job_id, "approved", as_of=store.get(job_id)["updated_at"], answers=[{"value": "new"}], approved_hash="b")
     for to in ("submitting", "yours", "failed", "new"):
-        assert not store.move(job_id, to, only_from=("approved", "submitting"))
-    assert store.next("approved")["answers"] == [{"value": "new"}]
-    assert store.move(job_id, "submitting", only_from=("approved",))
+        assert not store.move(job_id, to, only_from=("approved",), as_of=handed_out["updated_at"])
+    corrected = store.next("approved")
+    assert corrected["answers"] == [{"value": "new"}]
+    assert store.move(job_id, "submitting", only_from=("approved",), as_of=corrected["updated_at"])
     assert store.move(job_id, "submitted")
 
 

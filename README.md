@@ -86,7 +86,7 @@ Some things still reach the site. Opening the form is an ordinary visit to the p
 uv run applybot run
 ```
 
-Open http://localhost:8765 and leave the terminal open. Applybot looks for jobs and reads their forms. For each one you answer what it could not, then approve or skip. When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there. Press Ctrl+C in the terminal to stop.
+Open http://127.0.0.1:8765 and leave the terminal open. Applybot looks for jobs and reads their forms. For each one you answer what it could not, then approve or skip. When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there. Press Ctrl+C in the terminal to stop.
 
 | Command | What it does |
 |---|---|
@@ -118,8 +118,10 @@ Each file explains its entries. Start lines with spaces, not tabs. Restart apply
 
 Jobs come from two places:
 
-- The [Simplify internship list](https://github.com/SimplifyJobs/Summer2027-Internships), checked every 30 minutes.
-- Company job boards you list under `watch` in `settings.yaml`, checked every 10 minutes. This is the faster path, so put your favourite companies here.
+- The [Simplify internship list](https://github.com/SimplifyJobs/Summer2027-Internships), checked every 10 minutes. It covers every kind of site, but usually lists a job a few hours after the employer posts it.
+- The Greenhouse, Ashby and Lever boards of every company that list links to, about 1,100, each checked directly every 15 minutes. This finds their new jobs within minutes. Set `watch_feed_boards: false` in `settings.yaml` to turn it off.
+
+A company the list does not know can go under `watch` in `settings.yaml`.
 
 To keep your private folder somewhere else, set the `APPLYBOT_HOME` environment variable to that folder.
 
@@ -130,8 +132,8 @@ To keep your private folder somewhere else, set the `APPLYBOT_HOME` environment 
 **What leaves your computer.**
 
 - To find jobs, applybot reads public lists from GitHub, Greenhouse, Ashby and Lever. Those requests carry nothing about you beyond what any visit does.
-- To make a preview, it opens the real form in a hidden browser and types in your answers, **before you approve**. It does not submit or attach your résumé. But some sites, such as Ashby, save each answer as it is typed, so assume the site can see your answers from this moment on, even if you then skip the job.
-- After you approve, your answers and résumé go to the site you are applying on.
+- To make a preview, it opens the real form in a hidden browser and types in your answers. It does not submit, attach your résumé, or let the page save what is typed. A box that suggests places or schools still sends what is typed into it, such as your city, to get the suggestions.
+- After you approve, your answers and résumé go to the site you are applying on. Some sites, such as Ashby, save each answer as it is typed, before the button is pressed.
 
 There is no account, no tracking and no AI service, and nothing is sent to the author. The review page only answers to your own computer.
 
@@ -161,7 +163,7 @@ To update, run `git pull` and `uv sync`. To uninstall, delete this folder and yo
 | `applybot/scan.js`, `form.py` | Read, fill, verify and submit a form |
 | `applybot/worker.py` | The approval gate and daily limits |
 | `applybot/rehearse.py` | The guard that catches the application during a rehearsal |
-| `applybot/finder.py`, `links.py` | Feed, company boards, pasted links |
+| `applybot/finder.py`, `filters.py`, `names.py`, `links.py`, `net.py` | Feed, company boards, pasted links |
 | `applybot/web.py` | Review page, reachable from this computer only |
 | `applybot/config.py`, `ask.py`, `cli.py` | Settings, first-time questions, commands |
 

@@ -95,7 +95,7 @@ def test_answer_that_reveals_a_new_question_comes_back_to_you(worker, store, cli
 
 
 def test_changed_form_is_not_submitted(worker, store, client, add, site):
-    html = (Path(__file__).parent / "fixtures/greenhouse.html").read_text()
+    html = (Path(__file__).parent / "fixtures/greenhouse.html").read_text(encoding="utf-8")
     site.pages["live.html"] = html
     job_id = add("live.html", "greenhouse")
     worker.step()
@@ -180,7 +180,7 @@ def test_remembered_answer_completes_other_waiting_jobs(worker, store, client, a
 
 
 def test_a_control_that_will_not_fill_goes_to_you(worker, store, client, add, site):
-    html = (Path(__file__).parent / "fixtures/greenhouse.html").read_text()
+    html = (Path(__file__).parent / "fixtures/greenhouse.html").read_text(encoding="utf-8")
     site.pages["stuck.html"] = html.replace("value.textContent = t;", "")  # the dropdown ignores the choice
     job_id = add("stuck.html", "greenhouse")
     assert worker.step() == "questions"
@@ -190,7 +190,7 @@ def test_a_control_that_will_not_fill_goes_to_you(worker, store, client, add, si
 
 
 def test_unreadable_question_is_never_an_optional_blank(worker, store, add, site):
-    html = (Path(__file__).parent / "fixtures/ashby.html").read_text()
+    html = (Path(__file__).parent / "fixtures/ashby.html").read_text(encoding="utf-8")
     site.pages["bare.html"] = html.replace("Are you legally authorized to work in the United States?", "")
     job_id = add("bare.html", "ashby")
     assert worker.step() == "questions"

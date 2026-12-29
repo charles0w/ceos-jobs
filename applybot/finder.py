@@ -15,7 +15,7 @@ import urllib.error
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, urlsplit
 
 import yaml
 
@@ -252,16 +252,6 @@ def pick(items: list[dict], s: dict) -> list[dict]:
             and right_time(i["title"], s) and wanted(i, s)]
 
 
-def board_name(ats: str, text: str) -> str:
-    """The board name as the site spells it, from a name or a pasted link to the board."""
-    text = str(text).strip().rstrip("/")
-    if "://" in text:
-        at = urlsplit(text)
-        text = ("eu/" if at.hostname == "jobs.eu.lever.co" else "") + at.path.strip("/").split("/")[0]
-    text = unquote(text)
-    return text if ats == "lever" else text.lower()  # only Lever cares about capitals
-
-
 def company_name(ats: str, board: str) -> str:
     """The title of a company's board, "" when it has none. Network trouble goes to the caller."""
     _take_turn(ats)
@@ -290,7 +280,7 @@ def _name_without_feed(ats: str, board: str, own: str) -> str:
 
 
 def from_board(ats: str, board: str, s: dict) -> list[dict]:
-    s, board = tidy(s), board_name(ats, board)
+    s, board = tidy(s), links.board_name(ats, board)
     items = pick(read_board(ats, board)[0] or [], s)
     if not items:
         return []
@@ -574,7 +564,7 @@ def _wait_asked(err: urllib.error.HTTPError) -> float:
 
 def _next_due(store, ats: str, s: dict) -> dict | None:
     """The board to read now: first where a job of yours is waiting, then companies you watch, then the rest."""
-    mine, now = {board_name(ats, b) for b in s["watch"].get(ats, [])}, time.time()
+    mine, now = {links.board_name(ats, b) for b in s["watch"].get(ats, [])}, time.time()
     with store.db() as db:
         rows = db.execute("SELECT * FROM boards WHERE ats=? AND (next_at<=? OR checked_at>?)", (ats, now, now)).fetchall()
     best = None
@@ -701,7 +691,7 @@ def sweep(store, s: dict, log=print) -> int:
         _start_over_if_changed(store, s)
         with _writing(store) as db:
             db.executemany("INSERT OR IGNORE INTO boards (ats, board) VALUES (?,?)",
-                           [(ats, board_name(ats, b)) for ats, boards in s["watch"].items() for b in boards])
+                           [(ats, links.board_name(ats, b)) for ats, boards in s["watch"].items() for b in boards])
         if s["feed_url"] and _due(store.meta("feed_at", 0), max(s["feed_minutes"], 1)):
             wait_for([_start(store, "feed", _check_feed, s, log=log)])  # first, because it names new boards
         wait_for([_start(store, ats, _check_site, ats, s, log=log) for ats in READ])

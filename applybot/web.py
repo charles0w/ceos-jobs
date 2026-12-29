@@ -20,7 +20,7 @@ from . import finder, links
 from .answers import accept, missing, norm
 from .config import Config
 from .store import Store, file_hash, plan_hash
-from .worker import midnight, refresh_waiting
+from .worker import MAYBE_SENT, midnight, refresh_waiting
 
 EDITABLE = ("ready", "questions")
 STATUS = {
@@ -33,7 +33,7 @@ STATUS = {
 # None leads back to where its answers stand, so that nothing you typed is lost.
 MOVES = {
     "edit": ("Stop, let me change it", None, ("approved",)),
-    "retry": ("Read the form again (may clear your answers)", "new", ("failed", *EDITABLE)),
+    "retry": ("Read the form again", "new", ("failed", *EDITABLE)),
     "done": ("I applied myself", "submitted", ("yours", "check", "failed", *EDITABLE)),
     "undo": ("I did not apply, undo", None, ("submitted",)),
     "retry_unsent": ("It was not sent, start over", "new", ("check", "yours")),
@@ -41,7 +41,6 @@ MOVES = {
     "skip": ("Skip this job", "skipped", ("new", "approved", "yours", "failed", "check", *EDITABLE)),
 }
 SAID_SO = "You said you applied yourself."
-MAYBE_SENT = "This may already have been sent. Check your email before you apply again."
 PATIENCE = 15  # seconds a page waits for another program to let go of applybot's file
 BUSY = "Another program is using applybot's file, so nothing was changed. Go back and try again in a moment."
 # Agreeing to something, in whatever words and however the box is drawn.
@@ -140,7 +139,7 @@ def put_back(item: dict) -> tuple[list[tuple[str, str]], dict[int, str]]:
         except ValueError:
             value = None
         if value or (cleared and item["status"] in EDITABLE):
-            a["value"], a["source"] = value, "you" if value else "blank"
+            a["value"], a["source"] = value, "you" if value else "cleared"
         if not cleared and mark(value) != mark(yours):
             lost.append((a["label"], ", ".join(yours)))
     for key, rest in places.items():
@@ -320,7 +319,9 @@ def create(cfg: Config, store: Store) -> Flask:
             try:
                 for i, a in enumerate(answers):
                     if a["kind"] != "file" and (value := typed(a, i)) != a["value"]:
-                        a["value"], a["source"] = value, "you" if value else "blank"
+                        a["value"], a["source"] = value, "you" if value else "cleared"
+                    elif approve and not value:
+                        a["source"] = "cleared"  # you saw it blank and approved it, so it stays blank
             except ValueError as err:
                 return show(job_id, 400, f"Nothing was saved. {err}", keep_typing=True)
             if approve and (problem := alike(answers)):

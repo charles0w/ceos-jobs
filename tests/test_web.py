@@ -496,8 +496,21 @@ def test_a_misclick_on_applied_can_be_undone(web, put, store):
     assert web.form(sent, "move").buttons == []
 
 
-def test_reading_again_says_that_it_clears_your_answers(web, put):
-    assert "may clear your answers" in web.text(f"/job/{put()}")
+def test_what_you_cleared_is_not_filled_in_again(web, put, store, cfg):
+    """Saving any application fills in the others that wait. It must not undo what you decided."""
+    waiting = put("questions", [q("Email", value="sam@example.com"), q("GPA"), q("Why us", "textarea")])
+    untouched = put("questions", [q("GPA"), q("Why us", "textarea")])
+    web.post(waiting, {**web.form(waiting).data, "a0": ""}, "save")
+    assert [a["value"] for a in store.get(waiting)["answers"]] == [None, "3.8", None]
+    assert store.get(waiting)["answers"][0]["source"] == "cleared"
+    assert store.get(untouched)["answers"][0]["value"] == "3.8"
+
+
+def test_a_blank_you_approve_stays_blank(web, put, store):
+    job_id = put()
+    web.post(job_id, {**web.form(job_id).data, "a1": "My essay"}, "approve")
+    blank = [a for a in store.get(job_id)["answers"] if not a["value"]]
+    assert blank and all(a["source"] == "cleared" for a in blank)
 
 
 def test_missing_or_changed_resume(cfg, web, put, store):
@@ -642,9 +655,11 @@ def test_nothing_is_remembered_when_nothing_was_saved(web, put, store):
 # -- adding links ------------------------------------------------------------
 
 def test_one_bad_link_does_not_lose_the_others(web, store, monkeypatch):
-    def fetch(url, etag=None):
-        raise OSError("no network")
-    monkeypatch.setattr(finder, "fetch", fetch)
+    def look_up(store, link, company):
+        if "a.example" in link.apply_url:
+            raise OSError("no network")
+        return link, True
+    monkeypatch.setattr(finder, "resolve_board", look_up)
     token = Form(web.text(), "/add").data["token"]
     links = "https://a.example/jobs?gh_jid=777 hello https://intel.wd1.myworkdayjobs.com/job/x_1"
     page = web.client.post("/add", data=dict(token=token, links=links), base_url=web.base).get_data(as_text=True)
