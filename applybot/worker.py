@@ -16,6 +16,9 @@ from .config import Config, ConfigError
 from .store import Store, file_hash, plan_hash
 
 
+VIEW = {"width": 1100, "height": 900}
+
+
 def midnight() -> float:
     return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
@@ -83,14 +86,19 @@ class Worker:
     def _reading_page(self):
         if self.reader is None or not self.reader.is_connected():
             self.reader = self.pw.chromium.launch(headless=True, **self._launch_options())
-        return self.reader.new_page(viewport={"width": 1100, "height": 900})
+        context = self.reader.new_context(viewport=VIEW, **self._guard_options())
+        if self.guard:
+            self.guard.attach(context)
+        return context.new_page()
+
+    def _guard_options(self) -> dict:
+        return {"service_workers": "block"} if self.guard else {}
 
     def _submitting_page(self):
         def start():
             context = self.pw.chromium.launch_persistent_context(
                 str(self.cfg.home / "browser"), headless=self.headless,
-                viewport={"width": 1100, "height": 900},
-                **({"service_workers": "block"} if self.guard else {}), **self._launch_options())
+                viewport=VIEW, **self._guard_options(), **self._launch_options())
             if self.guard:
                 self.guard.attach(context)
             return context
@@ -141,7 +149,7 @@ class Worker:
         except Exception as err:
             status = self._fail(job, f"{type(err).__name__}: {str(err).splitlines()[0]}", "new")
         finally:
-            page.close()
+            page.context.close()
         return status
 
     def _fail(self, job: dict, note: str, was: str) -> str:
