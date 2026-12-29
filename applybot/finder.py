@@ -311,7 +311,7 @@ BOARDS = """CREATE TABLE IF NOT EXISTS boards (
   PRIMARY KEY (ats, board))"""
 PAUSE = 0.5           # seconds between two requests to the same site. Greenhouse refused at five a second.
 WEEK = 7 * 86400
-RULES = 1             # raise this when the filters above change, so that unchanged boards are read again
+RULES = 1             # raise this when filters.py changes, so that unchanged boards are read again
 FILTERS = ("term", "unknown_season", "categories", "degree", "us_only", "max_age_days", "title_include",
            "title_exclude", "skip_companies", "feed_url")
 
