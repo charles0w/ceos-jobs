@@ -45,10 +45,11 @@ def plan_hash(answers: list[dict], resume_hash: str) -> str:
 class Store:
     def __init__(self, path: Path):
         self.path = path
+        path.touch(mode=0o600)  # private before anything is written; SQLite's side files copy this
+        path.chmod(0o600)
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
-        path.chmod(0o600)
 
     @contextmanager
     def db(self):
@@ -68,16 +69,17 @@ class Store:
         job["answers"] = json.loads(job["answers"])
         return job
 
-    def add(self, link, *, company: str, title: str, url: str, source: str,
-            location: str = "", posted_at: float | None = None) -> int | None:
+    def add(self, link, *, company: str | None, title: str | None, url: str, source: str,
+            location: str | None = "", posted_at: float | None = None) -> int | None:
         """Queue a job. Returns None when it is already known."""
         now = time.time()
         with self.db() as db:
             cur = db.execute(
-                "INSERT OR IGNORE INTO jobs (key, ats, board, job_id, company, title, location, url, apply_url,"
-                " source, posted_at, found_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (link.key, link.ats, link.board, link.job_id, company, title, location, url, link.apply_url,
-                 source, posted_at, now, now))
+                "INSERT INTO jobs (key, ats, board, job_id, company, title, location, url, apply_url,"
+                " source, posted_at, found_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT (key) DO NOTHING",
+                (link.key, link.ats, link.board, link.job_id, company or link.board or "Unknown company",
+                 title or "Unknown role", location or "", url, link.apply_url, source, posted_at, now, now))
             return cur.lastrowid if cur.rowcount else None
 
     def get(self, job_id: int) -> dict | None:
@@ -88,12 +90,18 @@ class Store:
         with self.db() as db:
             return self._job(db.execute("SELECT * FROM jobs WHERE key=?", (key,)).fetchone())
 
-    def list(self, *statuses: str, limit: int = 200) -> list[dict]:
+    def list(self, *statuses: str, limit: int = 200, brief: bool = False) -> list[dict]:
+        """`brief` leaves out the answers, which are most of the size."""
         marks = ",".join("?" * len(statuses))
+        columns = "id, company, title, location, status, note" if brief else "*"
         with self.db() as db:
-            rows = db.execute(f"SELECT * FROM jobs WHERE status IN ({marks}) ORDER BY updated_at DESC LIMIT ?",
+            rows = db.execute(f"SELECT {columns} FROM jobs WHERE status IN ({marks}) ORDER BY updated_at DESC LIMIT ?",
                               (*statuses, limit)).fetchall()
-        return [self._job(r) for r in rows]
+        return [dict(r) if brief else self._job(r) for r in rows]
+
+    def counts(self) -> dict[str, int]:
+        with self.db() as db:
+            return dict(db.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall())
 
     def next(self, status: str) -> dict | None:
         """Links you pasted come first, then the newest postings."""
@@ -102,16 +110,23 @@ class Store:
                 "SELECT * FROM jobs WHERE status=? ORDER BY source='you' DESC, COALESCE(posted_at, found_at) DESC"
                 " LIMIT 1", (status,)).fetchone())
 
-    def move(self, job_id: int, to: str, *, only_from: tuple[str, ...] | None = None, **fields) -> bool:
-        """Change status in one atomic step. False when the job was no longer where we thought."""
-        fields = {**fields, "status": to, "updated_at": time.time()}
+    def move(self, job_id: int, to: str, *, only_from: tuple[str, ...] | None = None,
+             as_of: float | None = None, **fields) -> bool:
+        """Change status in one atomic step. False when the job was no longer where we thought.
+
+        `as_of` is the `updated_at` of the copy you worked from. It also refuses when anything changed since."""
+        fields = {**fields, "status": to}
         if "answers" in fields:
             fields["answers"] = json.dumps(fields["answers"])
-        sets = ",".join(f"{name}=?" for name in fields)
-        where, args = "id=?", [*fields.values(), job_id]
+        # Never the same time twice, so `updated_at` works as a version number.
+        sets = ",".join(f"{name}=?" for name in fields) + ", updated_at=MAX(?, updated_at + 0.00001)"
+        where, args = "id=?", [*fields.values(), time.time(), job_id]
         if only_from:
             where += f" AND status IN ({','.join('?' * len(only_from))})"
             args += only_from
+        if as_of is not None:
+            where += " AND updated_at=?"
+            args.append(as_of)
         with self.db() as db:
             return db.execute(f"UPDATE jobs SET {sets} WHERE {where}", args).rowcount == 1
 
@@ -135,6 +150,10 @@ class Store:
     def save_answer(self, scope: str, value) -> None:
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO saved VALUES (?,?)", (scope, json.dumps(value)))
+
+    def forget(self, *scopes: str) -> None:
+        with self.db() as db:
+            db.executemany("DELETE FROM saved WHERE scope=?", [(s,) for s in scopes])
 
     def meta(self, name: str, default=None):
         with self.db() as db:
