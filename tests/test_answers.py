@@ -218,6 +218,8 @@ def everyone(value, **but):
      everyone(N, f1=ASK, f1_brief=ASK, uk=ASK)),
     ("This position requires a U.S. security clearance. Are you currently a U. S. citizen?",
      everyone(Y, f1=N, f1_brief=N, green=N, uk=N)),
+    ("Does your work authorization require Acme to sponsor or renew an employment-based visa now or in the future?",
+     everyone(N, f1=Y, f1_brief=Y, uk=Y)),
     ("Are you able to provide proof of U.S. citizenship?", everyone(Y, f1=N, f1_brief=N, green=N, uk=N)),
     ("If hired, can you provide proof of citizenship or verification of your legal right to work in the U.S.?", everyone(Y, uk=ASK)),
     ("Do you now, or will you in the future, need sponsorship to live and work in the United States?",
@@ -519,6 +521,15 @@ def test_own_careers_page_is_the_company_website():
     q = "How did you hear about this job?"
     assert ask(q, "select", ["LinkedIn", "Acme Careers Page", "Acme employee", "Other"]) == "Acme Careers Page"
     assert ask(q, "select", ["LinkedIn", "University Careers Page", "Other"]) == "Other"
+
+
+def test_preferred_name():
+    named = deepcopy(PROFILE)
+    named["identity"]["preferred_name"] = "Sammy"
+    assert ask("Preferred First Name", profile=named) == "Sammy"
+    assert ask("Preferred First Name") == "Sam"  # required, and no other name given
+    optional = Resolver(PROFILE, [], {}, "Acme").answer(Field("Preferred First Name", "text"))
+    assert optional.value is None
 
 
 def test_date_box_gets_a_full_date_or_nothing():

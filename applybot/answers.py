@@ -53,7 +53,7 @@ DECLINE = re.compile(r"^(i )?(decline|prefer not|choose not|do not (wish|want|ca
 SKIP = re.compile(r"^(n/?a|not applicable|none|other|unknown|unsure|not sure|i('m| am) not sure|maybe.*|i don'?t know|"
                   r"other please (explain|specify)|my status .* is unknown)$")
 YES_NO = re.compile(r"\b(are|is|do|does|did|will|would|have|has|can|could|were) (you|your|there)\b")
-PRESENT = re.compile(r"\b(are|do|will|would|can) (you|there)\b")  # "have you ever" and "did you" ask about the past
+PRESENT = re.compile(r"\b(are|do|will|would|can) (you|there)\b|\bdoes your work authori[sz]ation require")  # "have you ever" and "did you" ask about the past
 OPEN_QUESTION = re.compile(r"^(please )?(which|what|when|where|why|how|describe|explain|list|specify|select|provide|is there)\b")
 
 LEVELS = {
@@ -354,7 +354,7 @@ class Resolver:
             if matched:
                 return value
         # Anything asking about someone else is not about you.
-        if re.search(r"relative|family(?! name)|friend|referr|emergency|manager|supervisor|\breferences?\b|spouse|parent|recruiter", q) \
+        if re.search(r"relative|family(?! name)|friend|\breferr|emergency|manager|supervisor|\breferences?\b|spouse|parent|recruiter", q) \
                 and not re.search(r"^how did you|^where did you", q):
             return None
         # The second "School" or "Email" on a form belongs to another entry or another person.
@@ -797,7 +797,7 @@ class Resolver:
         if has(r"\b(not|unable|cannot|can't|unauthori[sz]ed|lack|under 18|minor|unless)\b") and bare == ask:
             return None
         # "Authorized to work and able to be in Houston?" asks two things.
-        if has(r"^if (?!hired|offered|selected)|^(have|has|had|did|were|was|is|does)\b|\bever (been|had|needed|worked)\b|"
+        if has(r"^if (?!hired|offered|selected)|^(have|has|had|did|were|was|is|does (?!your work authori[sz]ation require))\b|\bever (been|had|needed|worked)\b|"
                r"conference|(last|previous|prior|former|current) (job|employer|role)") or re.search(
                 r"\band\b(?! ?/ ?or)", re.sub(r"(now|live|identity|commence|obtain|begin|onboard|legally|legal|1|e-?2) and\b", "", ask)):
             return None
