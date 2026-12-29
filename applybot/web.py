@@ -1,71 +1,209 @@
 """The review page. Only reachable from this computer."""
 from __future__ import annotations
 
+import copy
+import logging
+import re
 import secrets
+import sqlite3
+import threading
 import time
+from collections import Counter, deque
 from pathlib import Path
 
-from flask import Flask, abort, flash, redirect, render_template, request, send_file, url_for
+from flask import Flask, abort, g, make_response, redirect, render_template, request, send_file, url_for
+from werkzeug.exceptions import HTTPException
 
 from . import finder, links
 from .answers import accept, missing, norm
 from .config import Config
 from .store import Store, file_hash, plan_hash
-from .worker import refresh_waiting
+from .worker import midnight, refresh_waiting
+
+EDITABLE = ("ready", "questions")
+STATUS = {
+    "new": "Waiting to be read", "questions": "Needs your answers", "ready": "Ready to approve",
+    "approved": "Approved, waiting its turn", "submitting": "Being sent now", "submitted": "Submitted",
+    "yours": "Finish by hand", "check": "May or may not have been sent", "failed": "Stopped before sending",
+    "skipped": "Skipped",
+}
+# Button: (label, where it leads, from where). Nothing here can interrupt a job that is being sent.
+MOVES = {
+    "done": ("I applied myself", "submitted", ("yours", "check", "failed", *EDITABLE)),
+    "retry_unsent": ("It was not sent, start over", "new", ("check", "yours")),
+    "retry": ("Read the form again", "new", ("failed", *EDITABLE)),
+    "restore": ("Bring it back", "new", ("skipped",)),
+    "skip": ("Skip this job", "skipped", ("new", "approved", "yours", "failed", "check", *EDITABLE)),
+}
+ERRORS = {
+    403: "This page is out of date or was opened from somewhere else. Open it again from the address in the terminal.",
+    404: "There is nothing here.",
+    413: "That was too much text to save.",
+}
+CHANGED = "This application changed since you opened it. Nothing was sent. Check it again, then approve."
+
+
+def limit(label: str) -> tuple[int, str] | None:
+    """The longest answer a question allows, when it says so: "(max 200 words)" gives (200, "words")."""
+    for m in re.finditer(r"(\d[\d,]*)[\s-]*(word|char)(?:acter)?s?\b", label, re.I):
+        least = re.search(r"\b(at least|min(imum)?)\W*(of )?$", label[:m.start()], re.I) \
+            or re.match(r"\s*(min\b|minimum|or more)", label[m.end():], re.I)
+        if not least:
+            return int(m[1].replace(",", "")), "words" if m[2].lower() == "word" else "characters"
+    return None
+
+
+def input_type(answer: dict) -> str:
+    # A date box shows nothing at all for text that is not a date, which would hide the answer.
+    return "date" if answer["kind"] == "date" and re.fullmatch(r"(\d{4}-\d\d-\d\d)?", answer["value"] or "") else "text"
+
+
+def memorable(answers: list[dict]) -> set[str]:
+    """Questions whose answer may be reused. Consent is given each time, and a question that
+    has no text, or appears twice on the form, cannot be told apart next time."""
+    times = Counter(norm(a["label"]) for a in answers)
+    return {a["key"] for a in answers if a["kind"] not in ("file", "checkbox")
+            and not a["label"].startswith("(question with no label") and times[norm(a["label"])] == 1}
+
+
+def typed(answer: dict, i: int):
+    """What the form says for question `i`, checked. Raises ValueError when it is not one of the choices."""
+    if answer["kind"] == "checkboxes":
+        return accept(answer, request.form.getlist(f"a{i}"))
+    return accept(answer, request.form.get(f"a{i}", "").replace("\r\n", "\n"))
 
 
 def create(cfg: Config, store: Store) -> Flask:
-    app = Flask(__name__, template_folder="templates")
-    app.secret_key = secrets.token_bytes(32)
-    token = secrets.token_urlsafe(32)
-    allowed = {f"{h}:{cfg.settings['port']}" for h in ("127.0.0.1", "localhost")}
+    app = Flask(__name__, template_folder="templates", static_folder=None)
+    # Kept between runs, so a page left open over a restart can still be saved.
+    token = store.meta("page_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        store.set_meta("page_token", token)
+    port = cfg.settings["port"]
+    allowed = {h + end for h in ("127.0.0.1", "localhost") for end in ([f":{port}"] + ([""] if int(port) == 80 else []))}
+    messages: deque[str] = deque(maxlen=20)  # shown once, on the next page
+    one_at_a_time = threading.Lock()  # around every read-then-write of a job, including the ones a save fills in
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)  # the page refreshes itself; do not log each one
 
     @app.before_request
     def only_this_page():
         # Any website can send requests to localhost. The host check and the token make sure
         # that an approval can only come from this page.
+        g.nonce = secrets.token_urlsafe(16)
         if request.host not in allowed:
             abort(403)
-        if request.method == "POST" and not secrets.compare_digest(request.form.get("token", ""), token):
+        if request.method == "POST" and not secrets.compare_digest(request.form.get("token", "").encode("utf-8", "replace"),
+                                                                   token.encode()):
             abort(403)
 
-    @app.context_processor
-    def shared():
-        return {"token": token, "assisted": links.ASSISTED}
+    @app.after_request
+    def protect(response):
+        response.headers.update({
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{g.nonce}'; style-src 'nonce-{g.nonce}'; "
+                                       "img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; "
+                                       "frame-ancestors 'none'",
+            "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin",
+            "Cross-Origin-Resource-Policy": "same-origin", "Cross-Origin-Opener-Policy": "same-origin",
+        })
+        return response
+
+    @app.errorhandler(HTTPException)
+    def error(err):
+        text = ERRORS.get(err.code, "Something went wrong. The details are in the terminal window. "
+                                    "Look at the list before you try again.")
+        return page("error.html", err.code or 500, text=text, messages=[])
+
+    def page(template: str, code: int = 200, **values):
+        if "messages" not in values:  # the self-refresh must not use up a message meant for you
+            values["messages"] = [] if "live" in request.args else [messages.popleft() for _ in range(len(messages))]
+        html = render_template(template, nonce=g.nonce, STATUS=STATUS, **values)
+        return make_response(html.encode("utf-8", "replace"), code)
 
     def find(job_id: int) -> dict:
+        if job_id >= 2 ** 63:  # more than SQLite can hold
+            abort(404)
         return store.get(job_id) or abort(404)
 
+    def changed_since_shown(item: dict) -> bool:
+        # `seen` stands right after the token in every form, so nothing this page sends can lack it.
+        return request.form.get("seen", str(item["updated_at"])) != str(item["updated_at"])
+
+    def show(job_id: int, code: int = 200, problem: str = "", keep_typing: bool = False):
+        item = find(job_id)
+        if keep_typing:  # not saved, only put back in the boxes
+            by_key = {request.form.get(f"k{i}"): i for i in range(len(request.form))}
+            for a in item["answers"]:
+                if a["key"] in by_key and a["kind"] != "file":
+                    try:
+                        value = typed(a, by_key[a["key"]])
+                    except ValueError:
+                        continue
+                    if value != a["value"] and (value or not changed_since_shown(item)):
+                        a["value"], a["source"] = value, "you" if value else "blank"
+        numbered = list(enumerate(item["answers"]))
+        need = {i for i, a in numbered if missing([a])}
+        shots = [n for n in ("preview", "after") if (cfg.home / "screenshots" / f"{job_id}-{n}.png").exists()]
+        return page("job.html", code, token=token, job=item, problem=problem, shots=shots, limit=limit,
+                    input_type=input_type, memorable=memorable(item["answers"]), editable=item["status"] in EDITABLE,
+                    assisted=item["ats"] in links.ASSISTED, web_link=re.match(r"https?://", item["url"]),
+                    questions=sorted(numbered, key=lambda q: (q[0] not in need, not q[1]["required"])), need=need,
+                    moves=[(do, label) for do, (label, _, origin) in MOVES.items() if item["status"] in origin],
+                    resume=Path(item["resume"]).name if item["resume"] else "",
+                    attaches=any(a["kind"] == "file" and a["value"] for a in item["answers"]),
+                    previous=store.applied_to(item["company"], job_id))
+
     @app.get("/")
-    def index():
-        return render_template("index.html", groups=[
-            ("Needs your answers", store.list("questions")),
-            ("Ready to approve", store.list("ready")),
-            ("Finish by hand", store.list("yours")),
-            ("Check these", store.list("check", "failed")),
-            ("Working on it", store.list("approved", "submitting", "new", limit=50)),
-            ("Submitted", store.list("submitted", limit=100)),
-        ])
+    def index(keep: str = ""):
+        counts, s, today, waiting = store.counts(), cfg.settings, midnight(), []
+        if counts.get("approved") and store.count_since("submitted_at", today) >= s["max_submitted_per_day"]:
+            waiting.append(f"Daily limit reached ({s['max_submitted_per_day']} sent). Approved applications go out after midnight.")
+        if counts.get("new") and store.count_since("prepared_at", today) >= s["max_prepared_per_day"]:
+            waiting.append(f"Daily limit reached ({s['max_prepared_per_day']} forms read). The rest are read after midnight. "
+                           "Links you paste are not limited.")
+        groups = [(name, sum(counts.get(x, 0) for x in statuses), store.list(*statuses, limit=most, brief=True))
+                  for name, statuses, most in (
+                      ("Needs your answers", ("questions",), 200),
+                      ("Ready to approve", ("ready",), 200),
+                      ("Finish by hand", ("yours",), 200),
+                      ("Check these", ("check",), 200),
+                      ("Stopped before sending", ("failed",), 200),
+                      ("Working on it", ("submitting", "approved", "new"), 50),
+                      ("Submitted", ("submitted",), 100),
+                      ("Skipped", ("skipped",), 50))]
+        return page("index.html", token=token, keep=keep, groups=[x for x in groups if x[1]], waiting=waiting)
 
     @app.post("/add")
     def add():
-        for line in request.form.get("links", "").split():
+        added, failed = 0, []
+        for word in request.form.get("links", "").split():
             try:
-                _, message = finder.add_link(store, line)
-                flash(f"{line}: {message}")
+                _, message = finder.add_link(store, word)
             except ValueError as err:
-                flash(str(err))
-        return redirect(url_for("index"))
+                failed.append((word, str(err)))
+            except Exception as err:  # one site being down must not lose the other links
+                failed.append((word, f"{word}: could not be added ({type(err).__name__}). Check your connection and try again."))
+            else:
+                added += message == "added"
+                if message != "added":
+                    messages.append(f"{word}: {message}")
+        if added:
+            messages.append(f"{added} job{'s' if added > 1 else ''} added. Applybot reads the form first, "
+                            "then asks you here. Nothing is sent before you approve.")
+        messages.extend(text for _, text in failed[:5])
+        if len(failed) > 5:
+            messages.append(f"{len(failed) - 5} more were not added either.")
+        # What did not work stays in the box, so you can fix it or press Add again.
+        return index(keep="\n".join(word for word, _ in failed)) if failed else redirect(url_for("index"))
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return "", 204
 
     @app.get("/job/<int:job_id>")
     def job(job_id: int):
-        item = find(job_id)
-        shots = [n for n in ("preview", "after") if (cfg.home / "screenshots" / f"{job_id}-{n}.png").exists()]
-        need = {a["key"] for a in missing(item["answers"])}
-        ordered = sorted(item["answers"], key=lambda a: (a["key"] not in need, not a["required"]))
-        return render_template("job.html", job=item, shots=shots, missing=need, ordered=ordered,
-                               resume=Path(item["resume"]).name if item["resume"] else "",
-                               previous=store.applied_to(item["company"], job_id))
+        return show(job_id)
 
     @app.get("/shot/<int:job_id>/<name>")
     def shot(job_id: int, name: str):
@@ -76,56 +214,80 @@ def create(cfg: Config, store: Store) -> Flask:
 
     @app.post("/job/<int:job_id>/save")
     def save(job_id: int):
-        item = find(job_id)
-        back = redirect(url_for("job", job_id=job_id))
-        if item["status"] not in ("ready", "questions"):
-            flash("This application has moved on. Nothing was changed.")
-            return back
-        answers = item["answers"]
-        for i, a in enumerate(answers):
-            if a["kind"] == "file":
-                continue
-            given = request.form.getlist(f"a{i}") if a["kind"] == "checkboxes" else request.form.get(f"a{i}", "")
+        with one_at_a_time:
+            item, approve = find(job_id), request.form.get("do") == "approve"
+            if item["status"] not in EDITABLE:
+                if not (approve and item["status"] == "approved"):  # a double click is not news
+                    messages.append(f"Nothing was changed. This application is now: {STATUS[item['status']]}.")
+                return redirect(url_for("job", job_id=job_id))
+            if changed_since_shown(item):
+                return show(job_id, 409, CHANGED, keep_typing=True)
+            before = item["answers"]
+            answers = copy.deepcopy(before)
             try:
-                value = accept(a, given)
+                for i, a in enumerate(answers):
+                    if a["kind"] != "file" and (value := typed(a, i)) != a["value"]:
+                        a["value"], a["source"] = value, "you" if value else "blank"
             except ValueError as err:
-                flash(str(err))
-                return back
-            if value != a["value"]:
-                a["value"], a["source"] = value, "you" if value else "blank"
-            scope = {"company": item["company"].lower(), "all": "*"}.get(request.form.get(f"r{i}", ""))
-            if scope and value:
-                store.save_answer(f"{scope}|{norm(a['label'])}", value)
-        left = missing(answers)
-        states = ("ready", "questions")
-        if request.form.get("do") == "approve" and not left:
-            resume_hash = file_hash(item["resume"])
-            if resume_hash != item["resume_hash"]:
-                store.move(job_id, "ready", only_from=states, answers=answers, resume_hash=resume_hash)
-                flash("Your résumé file changed since the preview. Check it, then approve again.")
-                return back
-            store.move(job_id, "approved", only_from=states, answers=answers, note="",
-                       approved_hash=plan_hash(answers, resume_hash))
-            flash(f"Approved: {item['company']}, {item['title']}")
-        else:
-            store.move(job_id, "questions" if left else "ready", only_from=states, answers=answers)
-            if left:
-                flash(f"Saved. {len(left)} required answer{'s' if len(left) > 1 else ''} still missing.")
-        refresh_waiting(cfg, store)
-        return redirect(url_for("index")) if not left else back
+                return show(job_id, 400, f"Nothing was saved. {err}", keep_typing=True)
+            left, change = missing(answers), dict(answers=answers)
+            to = "questions" if left else "ready"
+            if approve and not left:
+                try:
+                    resume_hash = file_hash(item["resume"] or "")
+                except OSError:
+                    return show(job_id, 400, f"Not approved. Your résumé is not where it was: {item['resume']}. Put it back, "
+                                             "or fix profile.yaml, restart applybot and read the form again.", keep_typing=True)
+                change["resume_hash"] = resume_hash
+                if resume_hash == item["resume_hash"]:
+                    to, change = "approved", dict(change, note="", approved_hash=plan_hash(answers, resume_hash))
+            try:
+                remember(item, answers)
+                moved = store.move(job_id, to, only_from=EDITABLE, as_of=item["updated_at"], **change)
+            except sqlite3.OperationalError:
+                return show(job_id, 503, "Nothing was saved, because another program is using applybot's file. "
+                                         "Try again in a moment.", keep_typing=True)
+            if not moved:
+                return show(job_id, 409, CHANGED, keep_typing=True)
+            refresh_waiting(cfg, store)
+            if to == "approved":
+                messages.append(f"Approved: {item['company']}, {item['title']}")
+                return redirect(url_for("index"))
+            if approve and not left:
+                return show(job_id, 409, "Not approved yet. Your résumé file changed since this form was read. "
+                                         "Make sure it is the one you want, then approve again.")
+            messages.append(f"Saved, not sent. {len(left)} required answer{'s are' if len(left) > 1 else ' is'} still missing."
+                            if left else "Saved, not sent. Approve it when you are ready.")
+            return redirect(url_for("job", job_id=job_id))
+
+    def remember(item: dict, answers: list[dict]) -> None:
+        allowed_keys = memorable(answers)
+        for i, a in enumerate(answers):
+            company, everyone = f"{item['company'].lower()}|{norm(a['label'])}", f"*|{norm(a['label'])}"
+            choice = request.form.get(f"r{i}", "")
+            if choice == "forget":
+                store.forget(company, everyone)
+            elif choice in ("company", "all") and a["value"] and a["key"] in allowed_keys:
+                store.save_answer(company if choice == "company" else everyone, a["value"])
 
     @app.post("/job/<int:job_id>/move")
     def move(job_id: int):
-        rules = {  # what you can do from where; submitting is never interrupted
-            "skip": ("skipped", ("new", "questions", "ready", "approved", "yours", "failed", "check")),
-            "retry": ("new", ("failed", "questions", "ready")),
-            "done": ("submitted", ("yours", "check")),
-            "retry_unsent": ("new", ("check", "yours")),
-        }
-        to, origin = rules.get(request.form.get("do", "")) or abort(400)
-        extra = {"submitted_at": time.time()} if to == "submitted" else {"approved_hash": None}
-        if not store.move(job_id, to, only_from=origin, note="", **extra):
-            flash("This application has moved on. Nothing was changed.")
+        do = request.form.get("do", "")
+        if do not in MOVES:
+            abort(404)
+        _, to, origin = MOVES[do]
+        with one_at_a_time:
+            item, note = find(job_id), ""
+            if to == "skipped" and item["status"] in ("check", "yours"):
+                note = "This may already have been sent. Check your email before you apply again."
+            elif do == "restore":
+                note = item["note"]
+            extra = {"submitted_at": time.time()} if to == "submitted" else {"approved_hash": None}
+            if item["status"] not in origin or changed_since_shown(item) \
+                    or not store.move(job_id, to, only_from=origin, as_of=item["updated_at"], note=note, **extra):
+                messages.append(f"Nothing was changed. This application is now: {STATUS[find(job_id)['status']]}.")
+                return redirect(url_for("job", job_id=job_id))
+        messages.append(f"{STATUS[to]}: {item['company']}, {item['title']}")
         return redirect(url_for("index"))
 
     return app

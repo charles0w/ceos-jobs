@@ -4,19 +4,51 @@
 <form method="post" action="{{ url_for('add') }}">
   <input type="hidden" name="token" value="{{ token }}">
   <label for="links" class="dim">Paste job links, one per line</label>
-  <textarea id="links" name="links" rows="2"></textarea>
-  <p style="margin:8px 0 0"><button>Add</button></p>
+  <textarea id="links" name="links" rows="{{ 6 if keep else 2 }}">
+{{ keep }}</textarea>
+  <div class="buttons"><button>Add</button></div>
 </form>
-{% for name, jobs in groups if jobs %}
-<h2>{{ name }} <span class="dim">{{ jobs|length }}</span></h2>
+{% macro rows(jobs, several) %}
 <ul class="jobs">
   {% for job in jobs %}
   <li><a href="{{ url_for('job', job_id=job.id) }}"><strong>{{ job.company }}</strong>, {{ job.title }}</a>
-    <div class="dim">{{ job.location or "Location not listed" }}</div>
+    <div class="dim">{{ job.location or "Location not listed" }}{% if several %} · {{ STATUS[job.status] }}{% endif %}</div>
     {% if job.note %}<div class="warn">{{ job.note }}</div>{% endif %}</li>
   {% endfor %}
 </ul>
+{% endmacro %}
+<div id="live">
+{% for text in waiting %}<div class="note">{{ text }}</div>{% endfor %}
+{% for name, count, jobs in groups %}
+{% if name in ("Submitted", "Skipped") %}
+<details id="{{ name }}"><summary>{{ name }} <span class="dim">{{ count }}</span></summary>{{ rows(jobs) }}</details>
 {% else %}
-<p class="dim">Nothing yet. Paste a link above, or wait for the next check.</p>
+<h2>{{ name }} <span class="dim">{{ count }}</span></h2>
+{{ rows(jobs, name == "Working on it") }}
+{% endif %}
+{% else %}
+<p class="dim">Nothing yet. Paste a link above, or leave this open: new jobs appear by themselves.</p>
 {% endfor %}
+</div>
+{% endblock %}
+{% block script %}
+<script nonce="{{ nonce }}">
+  // Refresh the list, and only the list, so nothing you are typing is lost.
+  const live = document.getElementById("live"), stopped = document.getElementById("stopped");
+  let last = live.innerHTML;
+  setInterval(async () => {
+    if (document.hidden) return;
+    let html;
+    try { html = await (await fetch("{{ url_for('index', live=1) }}")).text(); } catch { stopped.hidden = false; return; }
+    stopped.hidden = true;
+    const now = new DOMParser().parseFromString(html, "text/html").getElementById("live");
+    if (!now || now.innerHTML === last) return;
+    last = now.innerHTML;
+    const open = [...live.querySelectorAll("details[open]")].map(d => d.id);
+    const focus = live.contains(document.activeElement) && document.activeElement.getAttribute("href");
+    live.innerHTML = last;
+    open.forEach(id => { const d = document.getElementById(id); if (d) d.open = true; });
+    if (focus) [...live.querySelectorAll("a")].find(a => a.getAttribute("href") === focus)?.focus({preventScroll: true});
+  }, 4000);
+</script>
 {% endblock %}
