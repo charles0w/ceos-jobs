@@ -335,9 +335,10 @@ def _why_it_ended(report: dict, link: str) -> str:
                 "answers.yaml, then try again.")
     if report.get("result") in ("submitted", "check"):
         return "The button was pressed, but no application was seen going out, so this form may not work with applybot."
-    note = " ".join(s for s in re.split(r"(?<=\.) ", report["note"])
+    files = files_to_add(report["answers"])
+    note = " ".join(s for s in re.split(r"(?<=\.) ", report["note"].replace(files, ""))  # a label can hold a full stop
                     if not re.search("browser window|mark it submitted", s))
-    if not note and (files := files_to_add(report["answers"])):
+    if not note and files:
         return f"The form was filled in. You add a file yourself ({files}), so the practice ends here."
     if not note and links.parse(link).ats in links.ASSISTED:
         return "The form was filled in. On this site you solve the CAPTCHA and submit yourself, so the practice ends here."
