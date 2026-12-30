@@ -9,9 +9,7 @@ from pathlib import Path
 
 from .answers import Field, Resolver, accept, as_date, as_list, drop_job_dates, missing, norm
 from .config import Config
-from .store import Store, bytes_hash
-
-MAYBE_SENT = "This may already have been sent. Check your email before you apply again."
+from .store import MAYBE_SENT, Store, bytes_hash
 
 
 def resolve(cfg: Config, store: Store, job: dict, fields) -> list[dict]:
@@ -87,9 +85,9 @@ def read_again_if_changed(cfg: Config, store: Store) -> int:
     here = Path(__file__).parent
     now = [bytes_hash(json.dumps([cfg.profile, cfg.answers], sort_keys=True, default=str).encode()),
            bytes_hash(b"".join((here / name).read_bytes() for name in ("answers.py", "plan.py", "form.py", "scan.js")))]
-    before = store.meta("filled_with")
+    before = store.meta("filled_with") or [store.meta("filled_from"), ""]  # the first version only kept the profile's
     store.set_meta("filled_with", now)
-    if before in (None, now):
+    if before[0] is None or before == now:
         return 0
     if before[0] != now[0]:
         waiting, why = ("questions", "ready", "approved"), "you changed your profile or answers file"

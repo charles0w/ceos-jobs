@@ -62,6 +62,7 @@ ALTER TABLE jobs ADD COLUMN posting TEXT NOT NULL DEFAULT '';
 """)
 # What the review page says about a job on any other site than those applybot fills in.
 BY_HAND = "This site is not supported yet. Open it and apply by hand."
+MAYBE_SENT = "This may already have been sent. Check your email before you apply again."
 SENT = ("approved", "submitting", "submitted", "check")  # counts as applied, to a company that limits how often you may
 LONG = 80  # characters that make an answer worth offering again
 COPIES = 3  # how many earlier copies of the file are kept, at most one a day
@@ -140,13 +141,18 @@ class Store:
         return [p for n in range(1, COPIES + 1) if (p := self.path.with_name(f"{self.path.name}.{n}")).exists()]
 
     def back_up(self) -> None:
-        """What you applied to and the answers you saved exist nowhere else."""
+        """What you applied to and the answers you saved exist nowhere else. A copy never holds an approval: when you
+        go back to it, that application may have been sent long ago."""
         fresh = self.path.with_name(self.path.name + ".new")
         fresh.unlink(missing_ok=True)
         fresh.touch(mode=0o600)
         source, target = sqlite3.connect(self.path), sqlite3.connect(fresh)
         try:
             source.backup(target)
+            with target:
+                target.execute("UPDATE jobs SET status='ready', approved_hash=NULL, note=? WHERE status='approved'", (MAYBE_SENT,))
+            if target.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":  # or damage would replace the good copies
+                raise sqlite3.DatabaseError("database disk image is malformed")
         finally:
             source.close()
             target.close()
@@ -157,7 +163,7 @@ class Store:
         os.replace(fresh, self.path.with_name(self.path.name + ".1"))
 
     def back_up_daily(self) -> None:
-        if not (last := self.copies()) or time.time() - last[0].stat().st_mtime > 86400:
+        if not (last := self.copies()) or not 0 <= time.time() - last[0].stat().st_mtime < 86400:
             self.back_up()
 
     @contextmanager
@@ -294,11 +300,12 @@ class Store:
             return db.execute(f"UPDATE jobs SET {sets} WHERE {where}", args).rowcount == 1
 
     def count_since(self, column: str, since: float) -> int:
+        """How many in the day from `since`. A later time was written while the clock was wrong."""
         assert column in ("prepared_at", "submitted_at")
         with self.db() as db:
-            return db.execute(f"SELECT COUNT(*) FROM jobs WHERE {column} >= ? AND source != 'you'"
-                              if column == "prepared_at" else
-                              f"SELECT COUNT(*) FROM jobs WHERE {column} >= ?", (since,)).fetchone()[0]
+            return db.execute(f"SELECT COUNT(*) FROM jobs WHERE {column} BETWEEN ? AND ?"
+                              + (" AND source != 'you'" if column == "prepared_at" else ""),
+                              (since, since + 25 * 3600)).fetchone()[0]  # the day the clocks go back has 25 hours
 
     def failing_sites(self) -> list[str]:
         """Sites where 4 of the last 5 forms could not be read or sent. A closed posting is no sign of trouble, and
