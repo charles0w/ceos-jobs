@@ -458,7 +458,7 @@ def test_start_and_stop(cfg, site):
     write("settings.yaml", yaml.safe_dump({**cfg.settings, "port": port, "feed_url": site.base + "/feed.json"}))
     site.pages["feed.json"] = "[]"
     p = subprocess.Popen([sys.executable, "-m", "applybot.cli", "run"], text=True, start_new_session=True,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "APPLYBOT_HEADLESS": "1"})
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "APPLYBOT_HEADLESS": "1", "PYTHONFAULTHANDLER": "1"})
     try:
         said = ""
         while "Ctrl+C" not in said:
@@ -468,7 +468,11 @@ def test_start_and_stop(cfg, site):
         assert cli.taken(port)
         time.sleep(1)
         os.killpg(p.pid, signal.SIGINT)
-        said += p.communicate(timeout=20)[0]
+        try:
+            said += p.communicate(timeout=20)[0]
+        except subprocess.TimeoutExpired:  # seen once in a thousand starts. This makes it say where it hangs
+            p.send_signal(signal.SIGABRT)
+            pytest.fail(said + p.communicate(timeout=20)[0])
     finally:
         p.poll() is None and p.kill()
     assert p.returncode == 0 and "Traceback" not in said and "Stopped." in said, said
