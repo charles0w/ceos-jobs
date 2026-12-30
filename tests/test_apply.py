@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import force
+from conftest import force, visitor
 from applybot.store import file_hash, plan_hash
 from applybot.web import create
 from applybot.worker import Worker
@@ -17,9 +17,8 @@ def worker(cfg, store):
 
 @pytest.fixture
 def client(cfg, store):
-    app = create(cfg, store)
-    client = app.test_client()
     base = f"http://localhost:{cfg.settings['port']}"
+    client = visitor(create(cfg, store), store, base)
     page = client.get("/", base_url=base).get_data(as_text=True)
     token = page.split('name="token" value="')[1].split('"')[0]
 

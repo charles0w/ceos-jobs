@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from applybot import ask, cli, config, finder
+from applybot.worker import Worker
 
 from conftest import PROFILE
 
@@ -26,7 +27,7 @@ from conftest import PROFILE
 def run(monkeypatch, capsys):
     """Run a command. A traceback fails the test, because the error would escape."""
     monkeypatch.setenv("APPLYBOT_HEADLESS", "1")
-    monkeypatch.setattr(cli, "browser_trouble", lambda settings: None)
+    monkeypatch.setattr(cli, "browser_version", lambda settings: "chrome 1")
 
     def _run(*args):
         code = cli.main([str(a) for a in args])
@@ -55,6 +56,18 @@ def test_first_steps_in_order(run, tmp_path, monkeypatch):
     write("resume.pdf", "%PDF-1.4")
     edit_profile()
     assert run("check") == (0, run("check")[1]) and "Ready to run." in run("check")[1]
+
+
+def test_versions_come_first_even_when_the_setup_is_wrong(run, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPLYBOT_HOME", str(tmp_path / ".ceos-jobs"))
+    code, said = run("check")
+    first, log = said.splitlines()[:2]
+    assert code == 1 and re.match(r"applybot \d+\.\d+\.\d+( \([\w-]+\))?, Python 3\.\d+\.\d+, Playwright \d+\.", first)
+    assert log.endswith(os.path.join("~", ".ceos-jobs", "applybot.log")) and str(tmp_path) not in log
+    with pytest.raises(SystemExit) as done:
+        run("--version")
+    assert not done.value.code
 
 
 def test_init_never_overwrites(run, cfg):
@@ -260,16 +273,47 @@ def test_template_has_no_notes_of_its_own(run, cfg):
 
 
 # -- the computer ----------------------------------------------------------------
+def browser_trouble(channel):
+    with pytest.raises(cli.Stop) as stopped:
+        cli.browser_version({"browser_path": "", "browser_channel": channel})
+    return str(stopped.value)
+
+
 def test_missing_browser_is_explained(cfg):
-    assert "Install Google Chrome" in cli.browser_trouble({"browser_path": "", "browser_channel": "chrome-canary"})
-    said = cli.browser_trouble({"browser_path": "", "browser_channel": "crome"})
+    assert "Install Google Chrome" in browser_trouble("chrome-canary")
+    said = browser_trouble("crome")
     assert "not a browser I know" in said and "Install Google" not in said
-    assert cli.browser_trouble(cfg.settings) is None
+    assert re.fullmatch(r"\w+ \d+(\.\d+)+", cli.browser_version(cfg.settings))
+
+
+def test_an_installed_browser_keeps_its_sandbox():
+    assert config.browser_options({"browser_path": "", "browser_channel": "chrome"}) == dict(channel="chrome", chromium_sandbox=True)
+    assert config.browser_options({"browser_path": "/x", "browser_channel": "chrome"}) == dict(executable_path="/x")
+    assert config.browser_options({"browser_path": "", "browser_channel": ""}) == {}
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() != 0, reason="only root is refused a sandbox everywhere")
+def test_no_sandbox_is_explained(cfg, monkeypatch):
+    options = dict(config.browser_options(cfg.settings), chromium_sandbox=True)
+    monkeypatch.setattr(config, "browser_options", lambda settings: options)
+    assert "not as root" in browser_trouble("chrome")
+
+
+@pytest.mark.skipif(not os.environ.get("APPLYBOT_TEST_CHANNEL"), reason="needs an installed browser")
+def test_the_installed_browser_really_starts_with_its_sandbox(cfg, store):
+    """The first run on a new computer: `check`, then the hidden and the visible browser."""
+    cfg.settings.update(browser_path="", browser_channel=os.environ["APPLYBOT_TEST_CHANNEL"])
+    print(cli.browser_version(cfg.settings))
+    with Worker(cfg, store, headless=True) as worker:
+        worker._reading_page()
+        page = worker._submitting_page()
+        page.goto("chrome://version")
+        assert "--no-sandbox" not in page.locator("#command_line").inner_text()
 
 
 def test_missing_playwright_browser_says_how_to_get_it(monkeypatch, tmp_path):
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
-    assert "playwright install chromium" in cli.browser_trouble({"browser_path": "", "browser_channel": ""})
+    assert "playwright install chromium" in browser_trouble("")
 
 
 def test_browser_path_that_does_not_exist(run, cfg):
@@ -414,7 +458,7 @@ def test_start_and_stop(cfg, site):
     write("settings.yaml", yaml.safe_dump({**cfg.settings, "port": port, "feed_url": site.base + "/feed.json"}))
     site.pages["feed.json"] = "[]"
     p = subprocess.Popen([sys.executable, "-m", "applybot.cli", "run"], text=True, start_new_session=True,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "APPLYBOT_HEADLESS": "1"})
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "APPLYBOT_HEADLESS": "1", "PYTHONFAULTHANDLER": "1"})
     try:
         said = ""
         while "Ctrl+C" not in said:
@@ -424,10 +468,41 @@ def test_start_and_stop(cfg, site):
         assert cli.taken(port)
         time.sleep(1)
         os.killpg(p.pid, signal.SIGINT)
-        said += p.communicate(timeout=20)[0]
+        try:
+            said += p.communicate(timeout=20)[0]
+        except subprocess.TimeoutExpired:  # seen once in a thousand starts. This makes it say where it hangs
+            p.send_signal(signal.SIGABRT)
+            pytest.fail(said + p.communicate(timeout=20)[0])
     finally:
         p.poll() is None and p.kill()
     assert p.returncode == 0 and "Traceback" not in said and "Stopped." in said, said
+    key = re.search(rf"http://127\.0\.0\.1:{port}/\?key=(\S+)", said)[1]
+    log = (cfg.home / "applybot.log").read_text(encoding="utf-8")
+    assert " started: applybot " in log and " stopped: KeyboardInterrupt" in log and key not in log
+
+
+def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeypatch, capsys):
+    with socket.socket() as one, socket.socket() as two:
+        one.bind(("127.0.0.1", 0)), two.bind(("127.0.0.1", 0))
+        port, second = one.getsockname()[1], two.getsockname()[1]
+    opened, cfg.settings["port"] = [], port
+    monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    monkeypatch.setattr(cli, "look_once", lambda *_: None)
+    monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
+    for _ in range(2):  # the second time without a window
+        with pytest.raises(KeyboardInterrupt):
+            cli._run(cfg, store)
+        monkeypatch.setenv("APPLYBOT_HEADLESS", "1")
+        cfg.settings["port"] = second
+    key = store.meta("page_token")
+    assert len(opened) == 1 and key not in opened[0] and f"http://127.0.0.1:{port}/?key={key}" in capsys.readouterr().out
+
+    def status():
+        page = http.client.HTTPConnection("127.0.0.1", port)
+        page.request("GET", opened[0].split(str(port))[1])
+        return page.getresponse().status
+    assert (status(), status()) == (302, 401)
 
 
 # -- the questions init asks -----------------------------------------------------

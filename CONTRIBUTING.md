@@ -17,6 +17,8 @@ On Linux, add `--with-deps` if the browser does not start. To use a browser you 
 - No CAPTCHA solving, and nothing that hides the automation.
 - `rehearse.py` treats any request it does not recognize as a write, and blocks it. Don't loosen that.
 
+- The log holds numbers, kinds of errors and places in the code. Never an answer, a question, a company or the text of an error. See `log.py`.
+
 ## Changes
 
 - Start a bug fix with a test that fails.

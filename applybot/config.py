@@ -33,6 +33,16 @@ def wants_headless() -> bool:
     return os.environ.get("APPLYBOT_HEADLESS", "").strip().lower() not in ("", "0", "false", "no")
 
 
+def browser_options(settings: dict) -> dict:
+    """How the browser is started, by `check` and by the worker alike."""
+    if path := settings.get("browser_path"):
+        return {"executable_path": path}
+    # Playwright switches off Chrome's sandbox, which keeps a web page away from your files, unless it is asked not to.
+    # Its own Chromium goes without, because some Linux systems do not allow it one.
+    channel = settings.get("browser_channel")
+    return {"channel": channel, "chromium_sandbox": True} if channel else {}
+
+
 def home() -> Path:
     return Path(os.environ.get("APPLYBOT_HOME") or "~/.ceos-jobs").expanduser()
 
