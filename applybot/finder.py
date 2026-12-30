@@ -486,13 +486,15 @@ def _start_over_if_changed(store, s: dict) -> None:
 def _queue_all(store, items: list[dict], log) -> bool:
     """Returns whether all went well."""
     fine = True
-    for item in items:
-        try:
-            if job_id := queue(store, item):
-                _added.setdefault(store.path, []).append(job_id)
-        except Exception as err:
-            fine = False
-            log(f"{item['company']}, {item['title']}: {err}")
+    with store.db() as db:
+        db.execute("SELECT 1 FROM jobs LIMIT 1").fetchone()  # SQLite tidies up the file whenever nobody has it open
+        for item in items:
+            try:
+                if job_id := queue(store, item):
+                    _added.setdefault(store.path, []).append(job_id)
+            except Exception as err:
+                fine = False
+                log(f"{item['company']}, {item['title']}: {err}")
     return fine
 
 

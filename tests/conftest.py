@@ -9,13 +9,24 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from applybot import cli, config, form, postings, worker as working
+from applybot import cli, config, form, net, postings, worker as working
 from applybot.links import Link
 from applybot.store import STATUS, Store, file_hash, plan_hash
 from applybot.web import create
 
 from pages import HEAD
 
+connect = net._connect
+
+
+def only_here(scheme, netloc):
+    """Tests never ask a real site. Not a fixture, because a search can outlive its test, in its own thread."""
+    if netloc.split(":")[0] not in ("127.0.0.1", "localhost"):
+        raise OSError("no network in tests")
+    return connect(scheme, netloc)
+
+
+net._connect = only_here
 FIXTURES = Path(__file__).parent / "fixtures"
 
 PROFILE = {

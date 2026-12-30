@@ -28,7 +28,7 @@ $('m').onclick = () => { shut(); const menu = document.createElement('div'); men
     o.onclick = () => { picked = t; shut(); $('one').textContent = t; }; }
   document.body.append(menu); };
 const shut = () => document.querySelectorAll('.menu').forEach(m => m.remove());
-document.addEventListener('keydown', e => e.key === 'Escape' && shut());
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { clearTimeout(later); shut(); } });
 send = async () => { await post('/submitted', {picked}); done(); };</script>"""
 SEARCH = """<div class="field"><label for="m">Location</label><input id="m" role="combobox"></div><script>
 const shut = () => document.querySelectorAll('.menu').forEach(m => m.remove());
@@ -37,7 +37,7 @@ const draw = list => { shut(); const menu = document.createElement('div'); menu.
     o.onclick = () => { $('m').value = t.split('\\n')[0]; shut(); }; menu.append(o); } document.body.append(menu); };
 let later; $('m').oninput = () => { clearTimeout(later); if ($('m').value.length < 3) return;
   draw(%s); later = setTimeout(() => draw(%s), 700); };
-document.addEventListener('keydown', e => e.key === 'Escape' && shut());</script>"""
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { clearTimeout(later); shut(); } });</script>"""
 
 
 def lookup(label, *offered):
