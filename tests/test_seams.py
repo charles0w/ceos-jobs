@@ -2,10 +2,9 @@
 import json
 
 import pytest
-from test_apply import client  # noqa: F401
-from test_real_forms import BUTTON, HEAD, NAME, RESUME, SINGLE, approve, field, lookup, try_form, worker  # noqa: F401
 
-from conftest import force
+from conftest import approve, force
+from pages import BUTTON, HEAD, NAME, RESUME, SINGLE, field, lookup
 from applybot import form
 from applybot.plan import MAYBE_SENT, read_again_if_changed, refresh_waiting
 from applybot.worker import Worker

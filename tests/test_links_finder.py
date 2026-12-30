@@ -732,8 +732,8 @@ def test_a_name_we_had_to_guess_is_not_remembered(boards, cfg, store, monkeypatc
 
 def test_labels_in_the_feed_also_count_on_the_board(boards, cfg, store):
     ids = [f"{n}{U[1:]}" for n in range(5)]
-    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/acme/{i}", **labels) for i, labels in zip(ids, (
-        dict(degrees=["PhD"]), dict(terms=["Fall 2027"]), dict(category="Hardware"), dict(active=False)))]
+    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/acme/{i}", **labels) for i, labels in zip(ids[:4], (
+        dict(degrees=["PhD"]), dict(terms=["Fall 2027"]), dict(category="Hardware"), dict(active=False)), strict=True)]
     boards.pages["/ashby/acme"] = {"jobs": [ash(i) for i in ids]}
     assert boards.sweep() == 2
     assert {j["job_id"] for j in store.list("new")} == set(ids[3:])

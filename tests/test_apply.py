@@ -3,29 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from conftest import force, visitor
+from conftest import force
 from applybot.store import file_hash, plan_hash
-from applybot.web import create
 from applybot.worker import Worker
-
-
-@pytest.fixture
-def worker(cfg, store):
-    with Worker(cfg, store, headless=True) as w:
-        yield w
-
-
-@pytest.fixture
-def client(cfg, store):
-    base = f"http://localhost:{cfg.settings['port']}"
-    client = visitor(create(cfg, store), store, base)
-    page = client.get("/", base_url=base).get_data(as_text=True)
-    token = page.split('name="token" value="')[1].split('"')[0]
-
-    def post(path, **data):
-        return client.post(path, data={"token": token, **data}, base_url=base)
-    post.raw, post.base = client, base
-    return post
 
 
 def form_data(job, **by_label):
@@ -44,6 +24,7 @@ def index_of(job, label):
 REL = "Do you have any relatives employed by Acme?"
 
 
+@pytest.mark.real_waits
 def test_greenhouse_asks_then_submits_only_after_approval(worker, store, client, add, site):
     job_id = add("greenhouse.html", "greenhouse")
     assert worker.step() == "questions"
@@ -68,6 +49,7 @@ def test_greenhouse_asks_then_submits_only_after_approval(worker, store, client,
     assert worker.step() is None and len(site.received) == 1
 
 
+@pytest.mark.real_waits
 def test_ashby(worker, store, client, add, site):
     job_id = add("ashby.html", "ashby")
     assert worker.step() == "questions"

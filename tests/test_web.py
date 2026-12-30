@@ -834,12 +834,18 @@ def live(cfg, store):
         page.errors = []
         page.on("console", lambda m: page.errors.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: page.errors.append(str(e)))
+        page.clock.install()
         page.base, page.stop_server = f"http://localhost:{cfg.settings['port']}", server.shutdown
         page.goto(f"{page.base}/?key={store.meta('page_token')}")
         yield page
         browser.close()
     server.shutdown()
     server.server_close()
+
+
+def look_again(page):
+    """The page asks every few seconds whether something changed. Skip that wait."""
+    page.clock.fast_forward(5000)
 
 
 def test_enter_in_a_text_box_never_approves(live, put, store):
@@ -872,12 +878,14 @@ def test_the_list_refreshes_without_losing_what_you_type(live, put, store):
     live.goto(live.base)
     live.get_by_label("Paste job links").fill("https://half.typed")
     put("questions", company="Newco")
-    live.get_by_role("link", name="Newco").wait_for(timeout=9000)
+    look_again(live)
+    live.get_by_role("link", name="Newco").wait_for()
     box = live.get_by_label("Paste job links")
     assert box.input_value() == "https://half.typed" and box.evaluate("el => el === document.activeElement")
     live.get_by_role("link", name="Newco").focus()
     put("questions", company="Third")
-    live.get_by_role("link", name="Third").wait_for(timeout=9000)
+    look_again(live)
+    live.get_by_role("link", name="Third").wait_for()
     assert "Newco" in live.evaluate("document.activeElement.textContent")
     assert live.errors == []
 
@@ -887,9 +895,11 @@ def test_an_open_job_says_when_it_changed_or_applybot_stopped(live, put, store):
     live.goto(f"{live.base}/job/{job_id}")
     live.get_by_role("textbox", name="Why us").fill("My essay")
     store.move(job_id, "ready", note="x")
-    live.get_by_text("changed since you opened it").wait_for(timeout=9000)
+    look_again(live)
+    live.get_by_text("changed since you opened it").wait_for()
     live.stop_server()
-    live.get_by_text("Applybot is not running").wait_for(timeout=9000)
+    look_again(live)
+    live.get_by_text("Applybot is not running").wait_for()
     live.get_by_role("button", name="Approve").click()  # would lose the essay to a browser error page
     assert live.get_by_role("textbox", name="Why us").input_value() == "My essay"
 
@@ -900,11 +910,13 @@ def test_the_page_keeps_its_promise_that_nothing_you_type_is_lost(live, put, sto
     live.goto(f"{live.base}/job/{job_id}")
     live.get_by_role("textbox", name="Why us").fill("My long essay")
     force(store, job_id, status)
-    live.get_by_text("Nothing you type is lost").wait_for(timeout=9000)
+    look_again(live)
+    live.get_by_text("Nothing you type is lost").wait_for()
     live.get_by_role("button", name="Save, do not send").click()
     live.get_by_text("My long essay").wait_for()
     store.move(job_id, "ready")  # moving on by itself would take the essay away again
-    live.get_by_text("changed again").wait_for(timeout=9000)
+    look_again(live)
+    live.get_by_text("changed again").wait_for()
     assert live.get_by_text("My long essay").is_visible()
 
 
@@ -912,7 +924,8 @@ def test_a_job_page_moves_on_by_itself(live, put, store):
     job_id = put("approved")
     live.goto(f"{live.base}/job/{job_id}")
     store.move(job_id, "submitted")
-    live.get_by_text("Submitted", exact=False).first.wait_for(timeout=9000)
+    look_again(live)
+    live.get_by_text("Submitted", exact=False).first.wait_for()
 
 
 def test_word_limit_counts_as_you_type(live, put):

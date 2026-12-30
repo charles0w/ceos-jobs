@@ -207,7 +207,7 @@ def _init(source: Path | None) -> None:
     profile = None
     if source is None and sys.stdin.isatty() and not (config.home() / "profile.yaml").exists():
         try:
-            import readline  # noqa: F401. Makes the arrow keys work in input(). Windows does that by itself.
+            import readline  # noqa: F401 (makes the arrow keys work in input(), as on Windows)
         except ImportError:
             pass
         from .ask import interview

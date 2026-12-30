@@ -75,7 +75,7 @@ def refresh_waiting(cfg: Config, store: Store) -> None:
                   for a in job["answers"]]
         # Only blanks are filled in. One the site did not recognize needs your words, not the profile's again.
         answers = [new if not old["value"] and (new["source"] == "saved" or not old.get("tried")) else old
-                   for old, new in zip(job["answers"], resolve(cfg, store, job, fields))]
+                   for old, new in zip(job["answers"], resolve(cfg, store, job, fields), strict=True)]
         if answers != job["answers"]:
             store.move(job["id"], "questions" if missing(answers) else "ready",
                        only_from=("questions",), as_of=job["updated_at"], answers=answers)

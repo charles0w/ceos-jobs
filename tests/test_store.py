@@ -137,7 +137,7 @@ def test_every_change_gets_its_own_time_even_when_the_clock_stands_still_or_goes
     job_id = put(store)
     seen = [store.get(job_id)["updated_at"]]
     for now in (seen[0], seen[0], seen[0] - 3600):
-        monkeypatch.setattr(time, "time", lambda: now)
+        monkeypatch.setattr(time, "time", lambda now=now: now)
         store.move(job_id, "ready")
         seen.append(store.get(job_id)["updated_at"])
     assert seen == sorted(set(seen))
