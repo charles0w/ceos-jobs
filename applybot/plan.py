@@ -25,8 +25,10 @@ def resolve(cfg: Config, store: Store, job: dict, fields) -> list[dict]:
     for a in answers:
         if was := typed.get(a.key):
             a.value, a.source, a.also = was["value"], was["source"], []
-            if a.value and not _takes(a, was):  # yours to answer again. The profile never replaces your own words
-                a.value, a.source, a.tried = None, "blank", ", ".join(as_list(was["value"]))
+            if not a.value:  # what the form would not take last time stays yours to answer, however often it is read
+                a.tried, a.offers = was.get("tried", ""), was.get("offers", [])
+            elif not _takes(a, was):  # yours to answer again. The profile never replaces your own words
+                a.value, a.tried = None, ", ".join(as_list(was["value"]))
         if not _fits(a.kind, a.value):
             a.value, a.source = None, "blank"
     _whole_dates(answers)
@@ -46,8 +48,10 @@ def without_question(job: dict, answers: list[dict]) -> list[dict]:
     """What you typed for questions that `answers` no longer has: the form changed, or cannot tell two apart now."""
     said = lambda value: ", ".join(as_list(value))
     there = {said(a["value"]) for a in answers} | {a.get("tried") for a in answers}
-    typed = [dict(label=a["label"], value=said(a["value"])) for a in job["answers"] if a["source"] == "you" and a["value"]]
-    return [a for a in [*job["unused"], *typed] if a["value"] not in there]
+    typed = [dict(label=a["label"], value=said(a["value"]) or a.get("tried")) for a in job["answers"]
+             if a["source"] == "you" and a["kind"] != "checkbox"]  # a tick is no text to keep
+    left = [a for a in [*job["unused"], *typed] if a["value"] and a["value"] not in there]
+    return [a for n, a in enumerate(left) if a not in left[:n]]
 
 
 def may_read(job: dict, read_today: int, limit: int) -> bool:
@@ -86,9 +90,11 @@ def refresh_waiting(cfg: Config, store: Store) -> None:
         fields = [Field(a["label"], a["kind"], a["required"], a["options"], int(a["key"].rsplit("#", 1)[1]),
                              help=a.get("help", ""))
                   for a in job["answers"]]
+        # An answer you saved may stand in for one of yours that the form would not take.
+        open_again = dict(job, answers=[a if a["value"] or a["source"] != "you" else dict(a, source="blank") for a in job["answers"]])
         # Only blanks are filled in. One the site did not recognize needs your words, not the profile's again.
         answers = [new if not old["value"] and (new["source"] == "saved" or not old.get("tried")) else old
-                   for old, new in zip(job["answers"], resolve(cfg, store, job, fields), strict=True)]
+                   for old, new in zip(job["answers"], resolve(cfg, store, open_again, fields), strict=True)]
         if answers != job["answers"]:
             store.move(job["id"], "questions" if missing(answers) else "ready",
                        only_from=("questions",), as_of=job["updated_at"], answers=answers)

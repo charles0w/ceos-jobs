@@ -35,7 +35,7 @@
     {% elif a.kind == "combobox" and not a.options and not a.value %}<p class="dim">The site looks this up in its own list, so write it the way a list would.</p>{% endif %}
     <div class="foot dim">
       {% if most %}<span class="limit" id="m{{ i }}" data-most="{{ most[0] }}" data-unit="{{ most[1] }}">Limit: {{ most[0] }} {{ most[1] }}</span>{% endif %}
-      <span>{{ {"profile": "From your profile", "answers.yaml": "From your answers file", "saved": "You saved this earlier", "you": "You typed this"}.get(a.source, "Not answered") }}</span>
+      <span>{{ {"profile": "From your profile", "answers.yaml": "From your answers file", "saved": "You saved this earlier", "you": "You typed this"}.get(a.value and a.source, "Not answered") }}</span>
       {% if (a.key in memorable and a.source != "profile") or a.source == "saved" %}<select name="r{{ i }}" aria-label="Remember this answer: {{ a.label }}">
         {% for value, text in (("", "Use for this job only"), ("company", "Remember for " + job.company), ("all", "Remember for every company"), ("forget", "Forget the saved answer")) %}
         {% if not value or (a.source == "saved" if value == "forget" else a.key in memorable) %}<option value="{{ value }}" {{ "selected" if value == choices.get(i, "") }}>{{ text }}</option>{% endif %}
@@ -56,7 +56,7 @@
 {% if lost %}<section id="lost"><h2 class="warn">Not saved. Copy what you still need:</h2>
   {% for label, text in lost %}<div class="q"><div class="t">{{ label }}</div><div class="answer">{{ text }}</div></div>{% endfor %}</section>
 <div class="note warn" id="moved" role="alert" hidden>This application changed again. Copy what you need from here, then <a href="{{ url_for('job', job_id=job.id) }}">open it</a>.</div>{% endif %}
-{% if job.unused and editable %}<section><h2 class="warn">The form changed. It no longer has the question you wrote this for:</h2>
+{% if job.unused and editable %}<section><h2 class="warn">The form changed, and has no place for this text of yours. Copy what you still need:</h2>
   {% for a in job.unused %}<div class="q"><div class="t">{{ a.label }}</div><div class="answer">{{ a.value }}</div></div>{% endfor %}</section>{% endif %}
 {% if alike and editable %}<div class="note warn">{{ alike }}</div>{% endif %}
 {% if job.note %}<div class="note warn">{{ job.note }}</div>{% endif %}

@@ -561,6 +561,15 @@ def test_the_page_shows_what_a_search_box_offers(web, put):
     assert '<option value="Ann Arbor">' in page and 'does not take "Michigan". It offers: Ann Arbor;' in page and EVIL not in page
 
 
+def test_text_without_a_question_is_shown_until_you_use_it(web, put, store):
+    job_id = put("questions", [q("Why this team?", "textarea"), q("GPA")])
+    store.move(job_id, "questions", unused=[dict(label="Why us?", value=f"I love maps. {EVIL}")])
+    page = web.text(f"/job/{job_id}")
+    assert "has no place for this text of yours" in page and "I love maps." in page and EVIL not in page
+    web.post(job_id, {**web.form(job_id).data, "a0": f"I love maps. {EVIL}"}, "save")
+    assert "has no place for this text of yours" not in web.text(f"/job/{job_id}")
+
+
 def test_a_blank_you_approve_stays_blank(web, put, store):
     job_id = put()
     web.post(job_id, {**web.form(job_id).data, "a1": "My essay"}, "approve")
