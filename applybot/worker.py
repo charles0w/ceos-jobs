@@ -10,7 +10,7 @@ from pathlib import Path
 from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
 
-from . import form, links
+from . import finder, form, links, postings
 from .answers import as_list, missing
 from .config import Config, ConfigError, wants_headless
 from .guard import Guard
@@ -158,8 +158,9 @@ class Worker:
         saves = form.Saves(page)
         try:
             self._open(page, job)
-            if said := form.forbids(page):
-                self.store.move(job["id"], "yours", only_from=("new",), as_of=job["updated_at"],
+            posting = self._posting(job)  # Ashby's form page does not show it
+            if said := form.forbids(page.locator("body").inner_text()) or form.forbids(posting):
+                self.store.move(job["id"], "yours", only_from=("new",), as_of=job["updated_at"], posting=posting,
                                 note=still(job, f'This employer does not want automated applications: "{said[:300]}" Apply by hand.'))
                 return "yours"
             answers: list[dict] = []
@@ -181,7 +182,7 @@ class Worker:
             if files := [a["label"] for a in missing(answers) if a["kind"] == "file"]:
                 status = "yours"  # only the résumé is ever attached, so this could never be completed here
                 notes.append(f"This form also needs a file that only you can add ({', '.join(files)}). Apply by hand.")
-            self.store.move(job["id"], status, only_from=("new",), as_of=job["updated_at"], answers=answers, resume=str(resume),
+            self.store.move(job["id"], status, only_from=("new",), as_of=job["updated_at"], answers=answers, posting=posting, resume=str(resume),
                             resume_hash=file_hash(resume), prepared_at=time.time(),
                             note=" ".join(filter(None, notes)))
         except Unreachable as err:
@@ -194,6 +195,16 @@ class Worker:
             except Exception:
                 pass  # the browser is gone; the next job starts a new one
         return status
+
+    def _posting(self, job: dict) -> str:
+        """The posting's text, to read next to the questions. The form can be filled in without it."""
+        if finder._paused(self.store, job["ats"]):
+            return job["posting"]
+        try:
+            return postings.read(job) or job["posting"]
+        except Exception as err:  # a site can send anything
+            finder._pause_if_busy(self.store, job["ats"], err)
+            return job["posting"]
 
     def _put_off(self, job: dict, err: Exception, was: str) -> str:
         """Wifi drops and laptops wake up offline. Leave the job as it is, approval included, and try again later."""

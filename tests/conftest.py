@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from applybot import config, form, worker
+from applybot import config, form, postings, worker
 from applybot.links import Link
 from applybot.store import STATUS, Store
 
@@ -39,6 +39,14 @@ def quick_pages(monkeypatch):
     """Local pages are ready at once. Real ones need the pauses."""
     monkeypatch.setattr(worker, "SETTLE", 100)
     monkeypatch.setattr(form, "LOOK", 100)
+
+
+@pytest.fixture(autouse=True)
+def no_postings(monkeypatch):
+    """Preparing a job asks the site for the posting's text. The tests never ask a real one."""
+    def offline(url, etag=None):
+        raise OSError("no network in tests")
+    monkeypatch.setattr(postings, "fetch", offline)
 
 
 @pytest.fixture

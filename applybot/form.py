@@ -437,9 +437,9 @@ def _same_phone(shown: str, value: str) -> bool:
         or (value.strip().startswith("+") and len(a) >= 7 and b.endswith(a) and len(b) - len(a) <= 3)
 
 
-def forbids(page) -> str:
+def forbids(text: str) -> str:
     """The sentence in which an employer says no to automated applications, or ""."""
-    for s in _sentences(page.locator("body").inner_text()):
+    for s in _sentences(text):
         if BY_MACHINE.search(s) and UNWELCOME.search(s) and not SOFTWARE.search(s):
             return s
     return ""
