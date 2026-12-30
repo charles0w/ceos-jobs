@@ -215,6 +215,7 @@ def test_search_words_are_matched_to_the_feeds_own(run, cfg):
     ("term: 2027\n", "like Summer 2027"),
     ("categories: [Sofware]\n", "no categories 'Sofware'"),
     ("categories: []\n", "categories is empty"),
+    ("categories: Software, Sofware\n", "no categories 'Sofware'"),
     ("categories:\n", "categories is empty"),
 ])
 def test_search_words_the_feed_does_not_have(run, cfg, text, hint):
@@ -240,7 +241,8 @@ def test_empty_files(run, cfg, text):
     (dict(resumes=[{"path": "empty.pdf"}]), "empty file"),
     (dict(resumes=[{"path": "."}]), "not found"),
 ])
-def test_doubtful_answers_stop_the_run(run, cfg, sections, hint):
+def test_doubtful_answers_stop_the_run(run, cfg, monkeypatch, sections, hint):
+    monkeypatch.setattr(cli, "taken", lambda port: False)  # your own applybot may be running next to the tests
     write("resume.pages", "x")
     write("empty.pdf", "")
     edit_profile(**sections)
@@ -384,6 +386,13 @@ def test_download_that_stops_halfway(run, cfg, site):
         write("settings.yaml", f"feed_url: http://127.0.0.1:{server.getsockname()[1]}/feed.json\n")
         code, said = run("find")
     assert code == 1 and "The job feed: " in said, said
+
+
+def test_the_feed_is_not_blamed_for_an_empty_setting(run, cfg, monkeypatch):
+    monkeypatch.setattr(finder, "fetch", lambda *_: ([], None))
+    write("settings.yaml", "categories: []\n")
+    code, said = run("find")
+    assert code == 0 and "0 matching jobs" in said, said
 
 
 def test_one_bad_link_does_not_stop_the_others(run, cfg):

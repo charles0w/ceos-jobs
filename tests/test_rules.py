@@ -35,4 +35,12 @@ def test_the_weekly_check_can_only_rehearse():
     uses = {(n.value.id, n.attr) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
     ours = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "applybot" for a in n.names}
     assert ours == {"config", "finder", "links", "rehearse"} and {name for of, name in uses if of == "rehearse"} == {"run"}
-    assert {name for of, name in uses if of == "finder"} == {"USUAL", "fetch", "from_feed", "read_board"}  # all of them only read
+    assert {name for of, name in uses if of == "finder"} == {"fetch", "from_feed", "read_board"}  # all of them only read
+
+
+def test_a_name_that_starts_with_an_underscore_stays_in_its_file():
+    ours = {path.stem for path in CODE.glob("*.py")}
+    for path in CODE.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            assert not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                        and node.value.id in ours and node.attr.startswith("_")), f"{path.name}, line {node.lineno}"

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from applybot import finder, links, rehearse
+from applybot import config, finder, links, rehearse
 
 spec = importlib.util.spec_from_file_location("canary", Path(__file__).parent.parent / "scripts/canary.py")
 canary = importlib.util.module_from_spec(spec)
@@ -56,7 +56,7 @@ def test_postings_come_from_the_feed_one_per_company(monkeypatch):
     row = dict(active=True, company_name="Acme", title="Software Engineer Intern", category="Software", locations=["New York, NY"], terms=["Fall 2031"])
     urls = [ashby % 1, ashby % 2, "https://job-boards.greenhouse.io/newco/jobs/5", "https://careers.example/jobs?gh_jid=6", "https://jobs.lever.co/a/b"]
     monkeypatch.setattr(finder, "fetch", lambda url: ([{**row, "url": u} for u in urls], None))
-    assert [(link.ats, link.board) for link in canary.postings(finder.USUAL)] == [("ashby", "acme"), ("greenhouse", "newco")]
+    assert [(link.ats, link.board) for link in canary.postings(config.USUAL)] == [("ashby", "acme"), ("greenhouse", "newco")]
 
 
 def test_the_made_up_person_is_a_complete_profile(tmp_path, monkeypatch):

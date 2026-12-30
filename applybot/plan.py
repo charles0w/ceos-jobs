@@ -9,9 +9,7 @@ from pathlib import Path
 
 from .answers import Field, Resolver, accept, as_date, as_list, drop_job_dates, missing, norm
 from .config import Config
-from .store import Store, bytes_hash
-
-MAYBE_SENT = "This may already have been sent. Check your email before you apply again."
+from .store import Store, bytes_hash, still
 
 
 def resolve(cfg: Config, store: Store, job: dict, fields) -> list[dict]:
@@ -60,11 +58,6 @@ def _whole_dates(answers) -> None:
 def _fits(kind: str, value) -> bool:
     """A calendar box needs a day. "May 2028" does not name one, so that is for you to answer."""
     return kind != "date" or value is None or as_date(value) is not None
-
-
-def still(job: dict, note: str) -> str:
-    """A job that may already have gone out keeps saying so, whatever happens to it next."""
-    return f"{note} {MAYBE_SENT}" if MAYBE_SENT in job["note"] else note
 
 
 def refresh_waiting(cfg: Config, store: Store) -> None:

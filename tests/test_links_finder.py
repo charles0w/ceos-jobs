@@ -7,9 +7,10 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+import yaml
 
 from conftest import force
-from applybot import filters, finder, links, names, net
+from applybot import config, filters, finder, links, names, net
 from applybot.store import BY_HAND
 
 U = "7e0dafe8-3eec-442e-aa76-a4d84d779fb1"
@@ -131,11 +132,6 @@ def test_field(title, ok):
     assert filters.right_field(title, ["Software", "AI/ML/Data", "Quant"]) is ok
 
 
-@pytest.mark.parametrize("change", [dict(degree="bachelors"), dict(categories=["software"]), dict(term="summer 2027"), dict(term="")])
-def test_settings_need_not_be_spelled_exactly(cfg, change):
-    assert len(finder.from_feed([row()], {**cfg.settings, **change})) == 1
-
-
 def test_an_empty_term_does_not_make_every_job_an_internship():
     assert not filters.is_internship({"title": "Senior Software Engineer"}, "")
 
@@ -201,8 +197,6 @@ def test_jobs_applybot_can_fill_in_may_be_older(cfg):
     old, by_hand = time.time() - 60 * 86400, "https://acme.wd1.myworkdayjobs.com/x/job/y_1"
     rows = [row(date_posted=old), row(date_posted=old, url=by_hand), row(url=by_hand)]
     assert [i["posted_at"] == old for i in finder.from_feed(rows, cfg.settings)] == [True, False]
-    del cfg.settings["max_age_days_fillable"]  # a settings file from before it existed
-    assert len(finder.from_feed(rows, cfg.settings)) == 2
     cfg.settings.update(max_age_days_fillable=7, max_age_days=90)
     assert [i["url"] for i in finder.from_feed(rows, cfg.settings)] == [by_hand, by_hand]
 
@@ -234,7 +228,7 @@ def test_a_new_feed_format_is_reported_not_ignored(cfg, rows):
 
 
 def test_skipped_companies_match_however_they_are_written(cfg):
-    cfg.settings["skip_companies"] = ["acme inc", 42]
+    cfg.settings["skip_companies"] = ["acme inc", "42"]
     assert finder.from_feed([row(company_name="Acme, Inc.")], cfg.settings) == []
 
 
@@ -244,32 +238,30 @@ def test_one_unclear_place_keeps_a_job(cfg):
     assert not finder.from_feed([row(locations=["Paris, France", "Remote in Belarus"])], cfg.settings)
 
 
+def typed(cfg, **change):
+    (cfg.home / "settings.yaml").write_text(yaml.safe_dump(change), encoding="utf-8")
+    return config.load().settings
+
+
 @pytest.mark.parametrize("change", [
     dict(skip_companies="Jane Street"), dict(skip_companies=[""]), dict(skip_companies=[None, "!"]), dict(skip_companies=None),
-    dict(categories="Software"), dict(categories="Software, Quant"), dict(max_age_days="2"), dict(max_age_days=None),
-    dict(term=2027), dict(title_exclude=None), dict(degree=None),
+    dict(categories="Software"), dict(categories="quant, software"), dict(categories=["software engineering"]),
+    dict(max_age_days="2"), dict(max_age_days=None), dict(term="summer  2027"), dict(term=2027), dict(title_exclude=None),
+    dict(degree="bachelors"),
 ])
 def test_settings_typed_loosely_still_find_jobs(cfg, change):
-    s = {**cfg.settings, **change}
-    assert [i["company"] for i in finder.from_feed([row()], s)] == ["Acme"]
+    assert [i["company"] for i in finder.from_feed([row()], typed(cfg, **change))] == ["Acme"]
 
 
 def test_a_company_skipped_without_a_list_is_skipped(cfg):
-    s = {**cfg.settings, "skip_companies": "Jane Street"}
+    s = typed(cfg, skip_companies="Jane Street")
     assert [i["company"] for i in finder.from_feed([row(), row(company_name="Jane Street")], s)] == ["Acme"]
 
 
-@pytest.mark.parametrize("key, value, says", [
-    ("max_age_days", "soon", "must be a number"), ("title_exclude", "(manager", "not a valid search pattern"),
-    ("us_only", "maybe", "must be true or false"), ("categories", [], "is empty"), ("watch", "stripe", "company names under"),
-    ("watch", {"workday": ["x"]}, "company names under"),
-])
-def test_a_mistake_in_settings_is_named_once_and_no_site_is_blamed(boards, cfg, store, key, value, says):
-    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/{b}/{U}", active=False) for b in "abcd"]
-    cfg.settings[key] = value
-    assert boards.sweep() == 0 and boards.sweep() == 0
-    said, = boards.log
-    assert key in said and says in said and boards.asked == [] and not store.meta("pause_ashby")
+def test_without_a_category_nothing_fits(boards, cfg):
+    """`check` says so. The feed and the boards are not to blame."""
+    cfg.settings["categories"] = []
+    assert boards.sweep() == 0 and boards.log == []
 
 
 def test_the_feed_may_label_a_degree_we_do_not_know(cfg):
@@ -406,7 +398,7 @@ def boards(web, cfg, store, monkeypatch):
     """The three sites and the feed, at `web`. No waiting between requests."""
     monkeypatch.setattr(finder, "PAUSE", 0)
     monkeypatch.setattr(finder, "WAIT", 60)
-    monkeypatch.setattr(finder, "_board_url", lambda ats, board: f"{web.base}/{ats}/{board}")
+    monkeypatch.setattr(finder, "board_url", lambda ats, board: f"{web.base}/{ats}/{board}")
     web.titles = {}
     monkeypatch.setattr(finder, "company_name", lambda ats, board: web.titles.get(board, board.title()))
     monkeypatch.setattr(finder, "resolve_board", lambda store, link, company: (link, True))
@@ -479,7 +471,7 @@ def test_a_missing_board_is_asked_for_less_and_less(boards, store):
 
 
 def test_one_bad_board_does_not_stop_the_rest(boards, cfg):
-    cfg.settings["watch"] = {"greenhouse": ["gone", "broken", "https://job-boards.greenhouse.io/Good/"], "ashby": "acme"}
+    cfg.settings["watch"] = {"greenhouse": ["gone", "broken", "https://job-boards.greenhouse.io/Good/"], "ashby": ["acme"]}
     boards.pages["/feed"] = lambda h: h.reply(500)
     boards.pages["/greenhouse/broken"] = {"jobs": [{"x": 1}]}
     boards.pages["/greenhouse/good"] = {"jobs": [{"bad": "row"}, gh(1), gh(2, location=None), gh(3, first_published=None)]}
@@ -896,7 +888,7 @@ def test_requests_to_one_site_are_spaced_out_across_threads(monkeypatch):
     monkeypatch.setattr(finder, "PAUSE", 0.05)
     monkeypatch.setitem(finder._free_at, "lever", 0.0)
     times = []
-    threads = [threading.Thread(target=lambda: (finder._take_turn("lever"), times.append(time.monotonic()))) for _ in range(5)]
+    threads = [threading.Thread(target=lambda: (finder.take_turn("lever"), times.append(time.monotonic()))) for _ in range(5)]
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert max(times) - min(times) >= 0.19

@@ -56,8 +56,8 @@ def tidy(text: str) -> str:
 def read(job: dict) -> str:
     """The posting's text from the site's public list of jobs, or "" when it is not on it. One request."""
     ats, board, job_id = job["ats"], job["board"], job["job_id"]
-    finder._take_turn(ats)
-    url = finder._board_url(ats, board)
+    finder.take_turn(ats)
+    url = finder.board_url(ats, board)
     if ats == "greenhouse":
         found, _ = fetch(f"{url}/{quote(job_id, safe='')}")
         return plain(unescape(found.get("content") or ""))  # the HTML comes escaped once more

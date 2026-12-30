@@ -62,6 +62,7 @@ ALTER TABLE jobs ADD COLUMN posting TEXT NOT NULL DEFAULT '';
 """)
 # What the review page says about a job on any other site than those applybot fills in.
 BY_HAND = "This site is not supported yet. Open it and apply by hand."
+MAYBE_SENT = "This may already have been sent. Check your email before you apply again."
 SENT = ("approved", "submitting", "submitted", "check")  # counts as applied, to a company that limits how often you may
 LONG = 80  # characters that make an answer worth offering again
 COPIES = 3  # how many earlier copies of the file are kept, at most one a day
@@ -107,6 +108,11 @@ def holds(job: dict, resume_hash: str) -> bool:
     """Whether your approval still covers this job as it is now."""
     return job["status"] == "approved" and bool(job["approved_hash"]) \
         and plan_hash(job["answers"], resume_hash, job["key"]) == job["approved_hash"]
+
+
+def still(job: dict, note: str) -> str:
+    """A job that may already have gone out keeps saying so, whatever happens to it next."""
+    return f"{note} {MAYBE_SENT}" if MAYBE_SENT in job["note"] else note
 
 
 class NewerFile(Exception):

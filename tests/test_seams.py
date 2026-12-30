@@ -6,7 +6,8 @@ import pytest
 from conftest import approve, force
 from pages import BUTTON, HEAD, NAME, RESUME, SINGLE, field, lookup
 from applybot import form
-from applybot.plan import MAYBE_SENT, read_again_if_changed, refresh_waiting
+from applybot.plan import read_again_if_changed, refresh_waiting
+from applybot.store import MAYBE_SENT
 from applybot.worker import Worker
 
 nothing = lambda job: None

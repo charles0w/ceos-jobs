@@ -15,8 +15,8 @@ from . import finder, form, links, log, postings
 from .answers import as_list, missing
 from .config import Config, ConfigError, browser_options, wants_headless
 from .guard import Guard
-from .plan import resolve, same_question, still
-from .store import BY_HAND, STATUS, Store, bytes_hash, file_hash, holds, midnight
+from .plan import resolve, same_question
+from .store import BY_HAND, STATUS, Store, bytes_hash, file_hash, holds, midnight, still
 
 
 VIEW = {"width": 1100, "height": 900}
@@ -252,12 +252,12 @@ class Worker:
 
     def _posting(self, job: dict) -> str:
         """The posting's text, to read next to the questions. The form can be filled in without it."""
-        if finder._paused(self.store, job["ats"]):
+        if finder.paused(self.store, job["ats"]):
             return job["posting"]
         try:
             return postings.read(job) or job["posting"]
         except Exception as err:  # a site can send anything
-            finder._pause_if_busy(self.store, job["ats"], err)
+            finder.pause_if_busy(self.store, job["ats"], err)
             return job["posting"]
 
     def _put_off(self, job: dict, err: Exception, was: str) -> str:
