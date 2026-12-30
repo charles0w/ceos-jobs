@@ -15,7 +15,7 @@ from .answers import as_list, missing
 from .config import Config, ConfigError, wants_headless
 from .guard import Guard
 from .plan import resolve, same_question, still
-from .store import STATUS, Store, bytes_hash, file_hash, holds, midnight
+from .store import BY_HAND, STATUS, Store, bytes_hash, file_hash, holds, midnight
 
 
 VIEW = {"width": 1100, "height": 900}
@@ -54,6 +54,7 @@ class Worker:
         self.shots.mkdir(mode=0o700, exist_ok=True)
         self.reader = self.window = None  # hidden browser for reading, visible one for submitting
         self.open_pages: dict[int, object] = {}
+        self.unsaid: list[int] = []  # jobs that were read since the last "14 to review"
         self.later: dict[int, tuple[float, float]] = {}  # job: (first time it could not be reached, when to try again)
         self._settle_interrupted()
         for job in store.list("yours", "check"):
@@ -150,9 +151,8 @@ class Worker:
 
     # -- step 1: read and preview --------------------------------------------
     def prepare(self, job: dict) -> str:
-        if job["ats"] not in links.AUTO | links.ASSISTED or not job["board"]:
-            self.store.move(job["id"], "yours", only_from=("new",),
-                            note="This site is not supported yet. Open it and apply by hand.")
+        if not links.can_fill(job["ats"], job["board"]):
+            self.store.move(job["id"], "yours", only_from=("new",), note=BY_HAND)
             return "yours"
         page = self._reading_page()
         saves = form.Saves(page)
@@ -374,12 +374,24 @@ class Worker:
                 notify(f"{job['company']}, {job['title']}: {STATUS.get(result, 'changed by you')}")
             return result
         job = self.store.next("new", away)
-        if job and (job["source"] == "you" or job["note"] or
+        if job and (job["source"] == "you" or job["note"] or job["answers"] or
                     self.store.count_since("prepared_at", today) < s["max_prepared_per_day"]):
             result = self.prepare(job)
             if result != "later":
                 self.later.pop(job["id"], None)
             if result in ("ready", "questions"):
-                notify(f"Review: {job['company']}, {job['title']}")
+                self.unsaid.append(job["id"])
             return result
+        self._say_what_was_read()
         return None
+
+    def _say_what_was_read(self) -> None:
+        """Once for all of them, because 25 forms in a row are one piece of news."""
+        jobs = [self.store.get(job_id) for job_id in dict.fromkeys(self.unsaid)]
+        self.unsaid = []
+        jobs = [job for job in jobs if job["status"] in ("ready", "questions")]  # you may have been faster
+        if len(jobs) == 1:
+            notify(f"Review: {jobs[0]['company']}, {jobs[0]['title']}")
+        elif jobs:
+            easy = sum(job["status"] == "ready" for job in jobs)
+            notify(f"{len(jobs)} to review" + (f", {easy} need{'s' if easy == 1 else ''} no answers" if easy else ""))

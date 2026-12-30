@@ -25,7 +25,8 @@ from .config import TEMPLATES
 from .filters import (DEGREES, category_name, degree_name, in_us, is_internship, right_degree, right_field, right_season,
                       states_season)
 from .names import proper_name
-from .store import STATUS
+from .plan import still
+from .store import BY_HAND, STATUS
 from .net import TROUBLE, BadReply, fetch, get
 
 BAD_ROW = (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError)
@@ -33,8 +34,8 @@ BAD_ROW = (KeyError, TypeError, ValueError, AttributeError, IndexError, Overflow
 
 # -- settings ------------------------------------------------------------------
 USUAL = yaml.safe_load((TEMPLATES / "settings.yaml").read_text(encoding="utf-8"))
-FILTERS = ("term", "unknown_season", "categories", "degree", "us_only", "max_age_days", "title_include",
-           "title_exclude", "skip_companies", "feed_url")
+FILTERS = ("term", "unknown_season", "categories", "degree", "us_only", "max_age_days",
+           "max_age_days_fillable", "title_include", "title_exclude", "skip_companies", "feed_url")
 TIMES = ("feed_minutes", "feed_boards_minutes", "watch_minutes")
 
 
@@ -112,7 +113,9 @@ def wanted(item: dict, s: dict) -> bool:
         return False
     if not right_degree(title, s["degree"]):
         return False
-    if item["posted_at"] and time.time() - item["posted_at"] > s["max_age_days"] * 86400:
+    fillable = links.parse(item["url"]).ats in links.AUTO | links.ASSISTED
+    days = s["max_age_days_fillable" if fillable else "max_age_days"]
+    if item["posted_at"] and time.time() - item["posted_at"] > days * 86400:
         return False
     # Unclear locations are kept. You see the location before approving.
     return not (s["us_only"] and item["places"] and all(in_us(p) is False for p in item["places"]))
@@ -233,18 +236,19 @@ def _take_turn(ats: str) -> None:
         _free_at[ats] = time.monotonic() + PAUSE
 
 
-def read_board(ats: str, board: str, etag: str | None = None) -> tuple[list[dict] | None, str | None]:
-    """Every job on a board, or None when nothing changed since `etag`."""
+def read_board(ats: str, board: str, etag: str | None = None) -> tuple[list[dict] | None, str | None, set[str]]:
+    """Every job on a board, or None when nothing changed since `etag`. Last, the key of every job the site named at all,
+    also those it does not list or that we could not read."""
     _take_turn(ats)
     data, etag = fetch(_board_url(ats, board), etag)
     if data is None:
-        return None, etag
+        return None, etag, set()
     rows = data if ats == "lever" else data.get("jobs") if isinstance(data, dict) else None
 
     def make(j):
         item = READ[ats](j, board)
         return item and dict(item, board=board, source="watch", key=links.parse(item["url"]).key)
-    return _each(rows, make), etag
+    return _each(rows, make), etag, {f"{ats}:{j.get('id')}".lower() for j in rows if isinstance(j, dict)}
 
 
 def pick(items: list[dict], s: dict) -> list[dict]:
@@ -358,6 +362,7 @@ def _pause_if_busy(store, ats: str, err: Exception) -> float | None:
 
 
 # -- the queue -----------------------------------------------------------------
+TAKEN_DOWN = "The employer took this posting down."
 LATER = "Its form could not be looked up just now. Trying again by itself."
 
 
@@ -381,6 +386,14 @@ def _look_again(store, job_id: int, link: links.Link, company: str) -> None:
         db.execute("INSERT OR IGNORE INTO boards (ats, board, name, probe) VALUES ('greenhouse', ?, ?, ?)",
                    (f"#{link.job_id}", company, link.job_id))
     store.move(job_id, "yours", only_from=("new", "yours"), note=LATER)
+
+
+def _hand_out(store, job_id: int, link: links.Link, final: bool, company: str) -> None:
+    """Only a form that applybot can read goes to the worker. The others would wait there for a turn they don't need."""
+    if not final:
+        _look_again(store, job_id, link, company)
+    elif not links.can_fill(link.ats, link.board):
+        store.move(job_id, "yours", only_from=("new",), note=BY_HAND)
 
 
 def _company(store, ats: str, board: str, own: str = "", otherwise: str = "") -> str:
@@ -407,8 +420,8 @@ def queue(store, item: dict) -> int | None:
     link, final = resolve_board(store, link, item["company"])
     job_id = store.add(link, company=item["company"], title=item["title"], url=item["url"], source=item["source"],
                        location="; ".join(p for p in item["places"] if p), posted_at=item["posted_at"])
-    if job_id and not final:
-        _look_again(store, job_id, link, item["company"])
+    if job_id:
+        _hand_out(store, job_id, link, final, item["company"])
     return job_id
 
 
@@ -437,8 +450,8 @@ def add_link(store, url: str) -> tuple[int | None, str]:
     job_id = store.add(link, company=info.get("company") or link.board or host, url=url.strip(), source="you",
                        title=info.get("title") or "Unknown role", location=info.get("location", ""),
                        posted_at=info.get("posted_at"))
-    if job_id and not final:
-        _look_again(store, job_id, link, host.split(".")[0])
+    if job_id:
+        _hand_out(store, job_id, link, final, host.split(".")[0])
     if job_id is None:  # the finder queued it while we looked it up
         known = store.by_key(link.key)
         return known["id"], f"already in your list ({STATUS[known['status']].lower()})"
@@ -574,7 +587,8 @@ def _check_board(store, row: dict, s: dict, log) -> None:
     ats, board = row["ats"], row["board"]
     if row["probe"]:
         return _find_hidden(store, row)
-    items, etag = read_board(ats, board, row["etag"])
+    items, etag, named = read_board(ats, board, row["etag"])
+    _taken_down(store, ats, board, None if items is None else named)
     items = [i for i in pick(items or [], s) if not store.by_key(i["key"])]
     if items:
         with store.db() as db:
@@ -586,14 +600,37 @@ def _check_board(store, row: dict, s: dict, log) -> None:
     _save_board(store, row, etag if fine else None, row["every"])
 
 
+def _taken_down(store, ats: str, board: str, named: set[str] | None) -> None:
+    """Say which jobs that wait for you are gone from their board, so that you don't answer their questions for nothing.
+    It takes two looks in a row, because a site may leave some out for a moment. None is the same list as last time."""
+    name = f"missing_{ats}/{board}"
+    before = store.meta(name, {})  # job: how many looks in a row it was missing
+    if named is None:
+        missing = set(before)
+    else:
+        with store.db() as db:  # never a link you pasted: an employer can leave a job off its list on purpose
+            waiting = [r["key"] for r in db.execute(
+                "SELECT key FROM jobs WHERE status IN ('questions', 'ready') AND ats=? AND board=? AND source!='you'", (ats, board))]
+        missing = {*waiting, *before} - named
+    now = {key: min(before.get(key, 0) + 1, 3) for key in missing}
+    for key, looks in now.items():
+        if looks != 2:  # said once is enough: you may have had its form read again, and found it open
+            continue
+        job = store.by_key(key)
+        store.move(job["id"], "failed", only_from=("questions", "ready"), as_of=job["updated_at"], note=still(job, TAKEN_DOWN))
+    if now != before:
+        store.set_meta(name, now)
+
+
 def _find_hidden(store, row: dict) -> None:
     """Look up the board behind a company page, for the feed's sake or for a job that waits for it."""
     link = find_board(row["probe"], row["name"])
     job = store.by_key(f"greenhouse:{row['probe']}")
     if job and not job["board"] and (link or job["note"] == LATER):
-        # "new" lets the worker read the form, or say that it can't when there is no board.
-        store.move(job["id"], "new", only_from=("new", "yours"), note="",
-                   **(dict(board=link.board, apply_url=link.apply_url) if link else {}))
+        if link:
+            store.move(job["id"], "new", only_from=("new", "yours"), note="", board=link.board, apply_url=link.apply_url)
+        else:
+            store.move(job["id"], "yours", only_from=("new", "yours"), note=BY_HAND)
     if row["waiting"]:
         with _writing(store) as db:
             db.execute("DELETE FROM boards WHERE ats=? AND board=?", (row["ats"], row["board"]))

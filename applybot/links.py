@@ -12,6 +12,12 @@ AUTO = {"greenhouse", "ashby"}
 # Systems where the bot fills what it can and leaves the window open for you to submit.
 # Lever shows a CAPTCHA on submit, which the bot never tries to solve.
 ASSISTED = {"lever"}
+
+
+def can_fill(ats: str, board: str | None) -> bool:
+    return bool(board) and ats in AUTO | ASSISTED
+
+
 # Query parameters that say where a click came from, not which job it is.
 TRACKING = re.compile(r"(utm_\w+|ref|src|source|gh_src|fbclid|gclid|lever-source.*|lever-origin)=", re.I)
 

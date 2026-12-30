@@ -1,9 +1,11 @@
 """End to end in a real browser, against local copies of the forms."""
+import time
 from pathlib import Path
 
 import pytest
 
 from conftest import force
+from applybot.links import greenhouse
 from applybot.store import file_hash, plan_hash
 from applybot.web import create
 from applybot.worker import Worker
@@ -161,6 +163,60 @@ def test_daily_limit(cfg, worker, store, add, site):
     job = store.get(job_id)
     force(store, job_id, "approved", approved_hash=plan_hash(job["answers"], file_hash(job["resume"]), job["key"]))
     assert worker.step() is None and site.received == []
+
+
+@pytest.fixture
+def quick(cfg, store, monkeypatch):
+    """A worker that reads any form at once, and what it said."""
+    said = []
+    monkeypatch.setattr("applybot.worker.notify", said.append)
+
+    class Quick(Worker):
+        def prepare(self, job):
+            status = "ready" if job["title"] == "Easy" else "questions"
+            self.store.move(job["id"], status, only_from=("new",), prepared_at=time.time(), answers=[{"key": "x#0"}])
+            return status
+
+    def new(n, title="Easy", age=0, **kw):
+        job_id = store.add(greenhouse("acme", str(n)), company=f"Co{n}", title=title, url="https://x.example", source="feed",
+                           posted_at=time.time() - age)
+        force(store, job_id, "new", **kw)
+        return job_id
+    worker = Quick(cfg, store, headless=True)
+    worker.said, worker.new = said, new
+    return worker
+
+
+def test_one_notification_for_all_that_was_read(quick, cfg, store):
+    cfg.settings["max_prepared_per_day"] = 5
+    for n in range(8):
+        quick.new(n, "Easy" if n < 2 else "Hard", age=n)
+    while quick.step():
+        assert quick.said == []
+    assert quick.said == ["5 to review, 2 need no answers"] and store.counts()["new"] == 3
+    assert quick.step() is None and len(quick.said) == 1
+    pasted = quick.new(20, "Hard")
+    with store.db() as db:
+        db.execute("UPDATE jobs SET source='you' WHERE id=?", (pasted,))
+    quick.step(), quick.step()
+    assert quick.said[1:] == ["Review: Co20, Hard"]
+
+
+def test_what_you_did_meanwhile_is_not_news(quick, store):
+    job_id = quick.new(1)
+    quick.step()
+    store.move(job_id, "skipped")
+    assert quick.step() is None and quick.said == []
+
+
+def test_a_form_to_read_again_does_not_wait_behind_the_daily_limit(quick, cfg, store):
+    cfg.settings["max_prepared_per_day"] = 0
+    quick.new(1)
+    again = [quick.new(2, age=9e6, note="Filled in again, because you changed your profile."),
+             quick.new(3, age=9e6, answers=[{"key": "x#0"}])]
+    while quick.step():
+        pass
+    assert store.counts() == {"new": 1, "ready": 2} and {store.get(i)["status"] for i in again} == {"ready"}
 
 
 def test_other_websites_cannot_approve(store, client, add):
