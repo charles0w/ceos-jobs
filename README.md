@@ -89,7 +89,7 @@ Some things still reach the site. Opening the form is an ordinary visit to the p
 uv run applybot run
 ```
 
-This opens the review page in your browser. Leave the terminal open. The page needs a key, so that other accounts on the same computer can't read or approve your applications. The key is in the link that the terminal shows. Your browser remembers it, so after the first time http://127.0.0.1:8765 works too. In another browser, open the link from the terminal again.
+This opens the review page in your browser. Leave the terminal open. The page needs a key, so that other accounts on the same computer can't read or approve your applications. The key is in the link that the terminal shows. Your browser remembers it, so after the first time http://127.0.0.1:8765 works too. In another browser, or the first time on Linux, open the link from the terminal.
 
 Applybot looks for jobs and reads their forms. For each one you answer what it could not, then approve or skip. Above the questions it quotes sentences from the posting about who can apply, such as a graduation date or visa rules. It can miss some, so read the whole posting. Applybot never skips or ranks a job by them. When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there. Press Ctrl+C in the terminal to stop.
 

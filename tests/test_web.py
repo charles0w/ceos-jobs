@@ -887,6 +887,13 @@ def test_limit_in_a_question(label, want):
     assert limit(label) == want
 
 
+@pytest.mark.parametrize("piece", ["111,", "1", "1 word at least "])
+def test_a_very_long_question_does_not_hold_up_the_page(piece):
+    start = time.monotonic()
+    limit(piece * (20_000 // len(piece)))
+    assert time.monotonic() - start < 1
+
+
 # -- in a real browser -------------------------------------------------------
 
 @pytest.fixture

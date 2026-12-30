@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 from . import finder, form, links, log, postings
 from .answers import as_list, files_to_add, missing
 from .config import Config, ConfigError, browser_options, wants_headless
-from .guard import Guard
+from .guard import Guard, who_you_are
 from .plan import resolve, same_question
 from .store import BY_HAND, STATUS, Store, bytes_hash, file_hash, holds, midnight, still
 
@@ -159,8 +159,7 @@ class Worker:
             self.reader = self._start(lambda: self.pw.chromium.launch(headless=True, **browser_options(self.cfg.settings)))
         context = self.reader.new_context(viewport=VIEW, service_workers="block")
         guard = self.guard or Guard()
-        guard.private = {str(v).lower() for k, v in (self.cfg.profile.get("identity") or {}).items()
-                         if v and k in ("first_name", "last_name", "legal_name", "email", "phone", "street")}
+        guard.private = who_you_are(self.cfg.profile.get("identity") or {})
         guard.attach(context)
         return context.new_page()
 
@@ -455,7 +454,7 @@ class Worker:
             result = self.submit(job)
             if result != "later":
                 self._reached(job)
-                notify(f"{job['company']}, {job['title']}: {STATUS.get(result, 'changed by you')}")
+                notify(f"{STATUS.get(result, 'Changed by you')}: {job['company']}, {job['title']}")  # a name in front could look like an option
             return result
         job = self.store.next("new", away)
         if job and (job["source"] == "you" or job["note"] or job["answers"] or

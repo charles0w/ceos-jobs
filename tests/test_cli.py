@@ -459,6 +459,13 @@ def test_company_names_a_windows_console_cannot_show(run, cfg, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="sends a Unix signal")
+def test_a_job_can_not_steer_the_terminal(cfg, capsys, monkeypatch):
+    monkeypatch.setattr(finder, "fetch", lambda *a, **k: ([], None))
+    monkeypatch.setattr(finder, "from_feed", lambda *a: [dict(company="Acme\x1b]0;x\x07", title="Intern\r", places=[], url="https://x.example/1", posted_at=1)])
+    assert cli.main(["find"]) == 0
+    assert capsys.readouterr().out.startswith("  Acme ]0;x | Intern | | https://x.example/1\n")
+
+
 def test_start_and_stop(cfg, site):
     """Really start it, load the page, press Ctrl+C the way a terminal does."""
     with socket.socket() as s:
@@ -520,9 +527,9 @@ def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeyp
     opened, cfg.settings["port"] = [], port
     cfg.settings.update(feed_url="", watch_feed_boards=False)  # the search goes on after the test, and must find nothing
     monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
-    monkeypatch.setattr(cli, "look_once", lambda *_: None)
-    instead_of_sleeping(monkeypatch, lambda _: sys.exit())  # ends the search, or it would ask real sites during later tests
+    monkeypatch.setattr(cli, "look_once", lambda *_: threading.Event().wait())  # or its thread later looks for real
     monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
     for _ in range(2):  # the second time without a window
         with pytest.raises(KeyboardInterrupt):
@@ -537,6 +544,22 @@ def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeyp
         page.request("GET", opened[0].split(str(port))[1])
         return page.getresponse().status
     assert (status(), status()) == (302, 401)
+
+
+def test_on_linux_no_key_is_in_a_command_that_other_accounts_can_see(cfg, store, monkeypatch, capsys):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        cfg.settings["port"] = s.getsockname()[1]
+    opened = []
+    monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    monkeypatch.setattr(cli, "look_once", lambda *_: threading.Event().wait())  # or its thread later looks for real
+    monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        cli._run(cfg, store)
+    assert opened == [f"http://127.0.0.1:{cfg.settings['port']}/"]
+    assert f"{opened[0]}?key={store.meta('page_token')}" in capsys.readouterr().out
 
 
 # -- the questions init asks -----------------------------------------------------

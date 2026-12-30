@@ -26,7 +26,7 @@ from playwright.sync_api import sync_playwright
 from . import config, finder, links, log
 from .answers import files_to_add, missing
 from .net import BadReply
-from .store import NewerFile, Store
+from .store import NewerFile, Store, one_line
 
 LEAVE = 10  # seconds that closing the browser may take when you stop
 # Everything that a bad connection or a surprising reply can raise.
@@ -216,8 +216,9 @@ def _run(cfg, store) -> None:
     print(f"Review applications at {page}{store.meta('page_token')}\n"
           "The link is your key to that page, so keep it to yourself. Press Ctrl+C here to stop.")
     if not config.wants_headless():
-        # Other accounts can see which commands run, with the addresses in them. So this key works only once.
-        webbrowser.open(page + once)
+        # Other accounts can see which commands run, with the addresses in them. So this key works only once. On Linux they
+        # see it before the browser can use it, so there the first visit is with the link above.
+        webbrowser.open(page + once if sys.platform in ("darwin", "win32") else page.removesuffix("?key="))
     if cfg.settings["watch_feed_boards"]:
         print("The first round of job boards takes about five minutes.")
     if again := read_again_if_changed(cfg, store):
@@ -271,7 +272,7 @@ def _find(settings: dict) -> None:
                 print(network(err, f"{ats}/{board}"), file=sys.stderr)
     can_fill = lambda i: links.parse(i["url"]).ats in links.AUTO | links.ASSISTED
     for i in sorted(items, key=lambda i: (not can_fill(i), -(i["posted_at"] or 0))):
-        print(f"{'*' if can_fill(i) else ' '} {i['company']} | {i['title']} | {'; '.join(i['places'])} | {i['url']}")
+        print("*" if can_fill(i) else " ", one_line(f"{i['company']} | {i['title']} | {'; '.join(i['places'])} | {i['url']}"))
     print(f"{len(items)} matching job{'' if len(items) == 1 else 's'}, {sum(map(can_fill, items))} on a site applybot can fill in (*). "
           "`run` also checks the companies' own job boards, which takes longer.")
 

@@ -80,6 +80,11 @@ def test_a_job_without_a_name_is_kept_not_lost(store):
     assert job["company"] and job["title"] and job["location"] == ""
 
 
+def test_a_name_with_characters_no_file_or_terminal_should_get(store):
+    job = store.get(put(store, company="Acme\x1b]0;x\x07", title="Intern \ud83d\n2027", location="New\tYork"))
+    assert (job["company"], job["title"], job["location"]) == ("Acme ]0;x", "Intern 2027", "New York")
+
+
 def test_same_job_from_many_threads_is_added_once(store):
     got = []
     threads = [threading.Thread(target=lambda: got.append(put(store))) for _ in range(12)]

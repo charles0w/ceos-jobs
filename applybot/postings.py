@@ -17,6 +17,8 @@ MOST = 100_000   # characters kept of a posting. The longest of 3,772 had 24,000
 LONGEST = 1500   # characters in a sentence. More is not one
 BLOCKS = set("address article aside blockquote br dd div dl dt figure footer h1 h2 h3 h4 h5 h6 header hr li main ol p pre "
              "section table td th tr ul".split())
+# Zero-width characters, and half characters, which can't be saved: a site may cut a text off inside an emoji.
+UNPRINTED = re.compile("[\u200b\u200c\u200d\u2060\ufeff\ud800-\udfff]")
 UNSEEN = {"script", "style", "title", "template"}
 
 
@@ -49,7 +51,7 @@ def plain(html: str) -> str:
 
 
 def tidy(text: str) -> str:
-    lines = [re.sub(r"\s+", " ", re.sub("[\u200b\u200c\u200d\u2060\ufeff]", "", line)).strip() for line in text.splitlines()]
+    lines = [re.sub(r"\s+", " ", UNPRINTED.sub("", line)).strip() for line in text.splitlines()]
     return "\n".join(line for line in lines if line.strip("-•*· "))[:MOST]
 
 
