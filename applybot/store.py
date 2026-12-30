@@ -63,6 +63,7 @@ ALTER TABLE jobs ADD COLUMN posting TEXT NOT NULL DEFAULT '';
 # What the review page says about a job on any other site than those applybot fills in.
 BY_HAND = "This site is not supported yet. Open it and apply by hand."
 SENT = ("approved", "submitting", "submitted", "check")  # counts as applied, to a company that limits how often you may
+LONG = 80  # characters that make an answer worth offering again
 COPIES = 3  # how many earlier copies of the file are kept, at most one a day
 TRY = 1  # seconds between looks at a file that another program holds
 
@@ -317,6 +318,16 @@ class Store:
                 "SELECT id, title, status FROM jobs WHERE lower(company)=lower(?) AND id!=?"
                 f" AND status IN ({','.join('?' * len(statuses))}) ORDER BY COALESCE(posted_at, found_at) DESC",
                 (company, except_id, *statuses))]
+
+    def earlier(self, except_id: int, most: int = 20) -> list[dict]:
+        """Long answers you typed for other jobs, newest first, each text once."""
+        with self.db() as db:
+            rows = db.execute(
+                "SELECT jobs.company, json_extract(a.value, '$.label') AS question, json_extract(a.value, '$.value') AS text"
+                " FROM jobs, json_each(jobs.answers) AS a WHERE jobs.id != ? AND json_extract(a.value, '$.source') = 'you'"
+                " AND json_extract(a.value, '$.kind') IN ('text', 'textarea') AND length(json_extract(a.value, '$.value')) >= ?"
+                " ORDER BY jobs.updated_at DESC", (except_id, LONG)).fetchall()
+        return list({r["text"]: dict(r) for r in reversed(rows)}.values())[::-1][:most]
 
     def saved(self) -> dict[str, str | list[str]]:
         with self.db() as db:

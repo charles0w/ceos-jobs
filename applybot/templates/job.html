@@ -26,6 +26,10 @@
     {% elif a.kind == "textarea" %}<textarea id="a{{ i }}" name="a{{ i }}" rows="6" {% if most %}aria-describedby="m{{ i }}"{% endif %}>
 {{ a.value or "" }}</textarea>
     {% else %}<input type="{{ input_type(a) }}" id="a{{ i }}" name="a{{ i }}" value="{{ a.value or '' }}" {% if most %}aria-describedby="m{{ i }}"{% endif %} {% if a.offers %}list="l{{ i }}"{% endif %}>{% endif %}
+    {% if a.kind == "textarea" and earlier and not a.value %}<details class="earlier"><summary>Your earlier answers ({{ earlier|length }})</summary>
+      {% for e in earlier %}<div class="q"><div class="t">{{ e.company }}: {{ e.question }}</div>
+        {% if e.names %}<p class="warn">This text names {{ e.company }}. Change that before you use it here.</p>{% endif %}
+        <div class="answer">{{ e.text }}</div><button type="button" class="use" data-box="a{{ i }}">Put this in the box</button></div>{% endfor %}</details>{% endif %}
     {% if a.offers %}<datalist id="l{{ i }}">{% for o in a.offers %}<option value="{{ o }}"></option>{% endfor %}</datalist>{% endif %}
     {% if a.tried and not a.value %}<p class="warn">The site does not take "{{ a.tried }}".{% if a.offers %} It offers: {{ a.offers|join("; ") }}{% endif %}</p>
     {% elif a.kind == "combobox" and not a.options and not a.value %}<p class="dim">The site looks this up in its own list, so write it the way a list would.</p>{% endif %}
@@ -58,6 +62,12 @@
   {% for p in previous %}{{ p.title }} ({{ STATUS[p.status]|lower }}){{ "; " if not loop.last }}{% endfor %}. Some companies limit how many roles you can apply to.</div>{% endif %}
 {% if waiting and editable %}<div class="note">{{ "One more role" if waiting|length == 1 else waiting|length ~ " more roles" }} at {{ job.company }} in your list:
   {% for p in waiting[:8] %}<a href="{{ url_for('job', job_id=p.id) }}">{{ p.title }}</a> ({{ STATUS[p.status]|lower }}){{ "; " if not loop.last }}{% endfor %}{% if waiting|length > 8 %}; and {{ waiting|length - 8 }} more{% endif %}.</div>{% endif %}
+
+{% if job.posting %}<section><h2>The posting says</h2>
+  <p class="dim">{{ "Up to six sentences applybot picked out. It can miss some or pick a wrong one, so read the whole posting." if quotes else
+    "Applybot found no sentence about who can apply. It can miss them, so read the whole posting." }}</p>
+  {% if quotes %}<ul>{% for topic, sentence in quotes %}<li><span class="dim">{{ topic }}:</span> {{ sentence }}</li>{% endfor %}</ul>{% endif %}
+  <details class="earlier"><summary>The whole posting</summary><div class="whole" tabindex="0">{% for line in job.posting.splitlines() %}<p>{{ line }}</p>{% endfor %}</div></details></section>{% endif %}
 
 {% if questions %}
 {% if lost and not editable %}<h2>What is saved</h2>{% endif %}
@@ -120,6 +130,12 @@
   }
   if (form || $("lost")) addEventListener("beforeunload", e => { if (typed && !sent) e.preventDefault(); });
   addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+
+  document.querySelectorAll(".use").forEach(button => button.addEventListener("click", () => {
+    const box = $(button.dataset.box), text = button.parentElement.querySelector(".answer").textContent;
+    box.value = box.value.trim() ? box.value + "\n\n" + text : text;  // what you typed there meanwhile stays
+    box.dispatchEvent(new Event("input", { bubbles: true })); box.focus();
+  }));
 
   document.querySelectorAll(".limit").forEach(note => {
     const box = $("a" + note.id.slice(1)), most = +note.dataset.most, unit = note.dataset.unit;

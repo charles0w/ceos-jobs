@@ -17,9 +17,10 @@ from pathlib import Path
 from flask import Flask, abort, g, jsonify, make_response, redirect, render_template, request, send_file, url_for
 from werkzeug.exceptions import HTTPException, InternalServerError
 
-from . import finder, links, log
+from . import finder, links, log, postings
 from .answers import accept, missing, norm
 from .config import Config
+from .names import same_company
 from .plan import MAYBE_SENT, refresh_waiting
 from .store import BY_HAND, STATUS, Store, file_hash, midnight
 
@@ -76,6 +77,10 @@ def memorable(answers: list[dict]) -> set[str]:
             and not CONSENT.search(f"{a['label']} {a.get('help', '')}") and not any(re.match(r"(yes\W+)?i (agree|consent|accept|certify|acknowledge|"
                                                                     r"understand|confirm)\b", o, re.I) for o in a["options"])
             and not a["label"].startswith("(question with no label") and times[norm(a["label"])] == 1}
+
+
+def names_company(text: str, company: str) -> bool:
+    return any(same_company(word, company) for word in set(re.findall(r"[A-Z0-9][\w&.-]*", text)))
 
 
 def alike(answers: list[dict]) -> str:
@@ -256,6 +261,8 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
         lost, choices = put_back(item) if keep_typing else ([], {})
         numbered = list(enumerate(item["answers"]))
         need = {i for i, a in numbered if missing([a])}
+        earlier = [dict(e, names=not same_company(e["company"], item["company"]) and names_company(e["text"], e["company"]))
+                   for e in store.earlier(job_id)] if item["status"] in EDITABLE else []
         shots = [n for n in ("preview", "after") if (cfg.home / "screenshots" / f"{job_id}-{n}.png").exists()]
         return page("job.html", code, token=token, job=item, problem=problem, shots=shots, limit=limit,
                     input_type=input_type, memorable=memorable(item["answers"]), editable=item["status"] in EDITABLE,
@@ -266,7 +273,8 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
                     resume=Path(item["resume"]).name if item["resume"] else "",
                     attaches=any(a["kind"] == "file" and a["value"] for a in item["answers"]),
                     previous=store.applied_to(item["company"], job_id),
-                    waiting=store.applied_to(item["company"], job_id, ("ready", "questions", "new", "yours")))
+                    waiting=store.applied_to(item["company"], job_id, ("ready", "questions", "new", "yours")),
+                    quotes=postings.chosen(item["posting"]), earlier=earlier)
 
     @app.get("/")
     def index(keep: str = ""):

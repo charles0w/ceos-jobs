@@ -90,7 +90,7 @@ uv run applybot run
 
 This opens the review page in your browser. Leave the terminal open. The page needs a key, so that other accounts on the same computer can't read or approve your applications. The key is in the link that the terminal shows. Your browser remembers it, so after the first time http://127.0.0.1:8765 works too. In another browser, open the link from the terminal again.
 
-Applybot looks for jobs and reads their forms. For each one you answer what it could not, then approve or skip. When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there. Press Ctrl+C in the terminal to stop.
+Applybot looks for jobs and reads their forms. For each one you answer what it could not, then approve or skip. Above the questions it quotes sentences from the posting about who can apply, such as a graduation date or visa rules. It can miss some, so read the whole posting. Applybot never skips or ranks a job by them. When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there. Press Ctrl+C in the terminal to stop.
 
 **It finds jobs only while it runs and your computer is awake.** After the computer wakes up, it catches up within minutes. A Mac on power stays awake with this instead:
 
@@ -123,7 +123,7 @@ Your private folder is `.ceos-jobs` in your home folder. It starts with a dot, s
 | File | What it holds |
 |---|---|
 | `profile.yaml` | Your facts, and where your résumé is. You can list several résumés for different job titles |
-| `answers.yaml` | Your own answers to extra questions, for one company or all |
+| `answers.yaml` | Your own answers to extra questions, for one company or all. Three common ones are ready to fill in: pay, relatives and non-competes |
 | `settings.yaml` | Which jobs to look for, companies to watch, daily limits |
 
 Each file explains its entries. Start lines with spaces, not tabs. Restart applybot after a change. Applications that still wait for you are then filled in again from the new profile. What you typed for them stays.
@@ -143,11 +143,12 @@ To keep your private folder somewhere else, set the `APPLYBOT_HOME` environment 
 
 ## Your data
 
-**What is stored.** Everything is in your private folder, unencrypted: the three files above, your job list with every answer (`applybot.db`), three daily copies of that list (`applybot.db.1` is the newest, `applybot.db.3` the oldest), screenshots of filled forms (`screenshots`), a log (`applybot.log`), and the browser window's own data (`browser`). The previews of jobs you sent or skipped are deleted after 30 days. Delete the folder to delete it all.
+**What is stored.** Everything is in your private folder, unencrypted: the three files above, your job list with every answer and the text of the postings it read (`applybot.db`), three daily copies of that list (`applybot.db.1` is the newest, `applybot.db.3` the oldest), screenshots of filled forms (`screenshots`), a log (`applybot.log`), and the browser window's own data (`browser`). The previews of jobs you sent or skipped are deleted after 30 days. Delete the folder to delete it all.
 
 **What leaves your computer.**
 
 - To find jobs, applybot reads public lists from GitHub, Greenhouse, Ashby and Lever. Those requests carry nothing about you beyond what any visit does.
+- To show you the text of a posting, it asks the same public list for it once each time it reads the form.
 - To make a preview, it opens the real form in a hidden browser and types in your answers. It does not submit, attach your résumé, or let the page save what is typed. A box that suggests places or schools still sends what is typed into it, such as your city, to get the suggestions.
 - After you approve, your answers and résumé go to the site you are applying on. Some sites, such as Ashby, save each answer as it is typed, before the button is pressed.
 
@@ -183,6 +184,7 @@ To update, run `git pull` and `uv sync`. To uninstall, delete this folder and yo
 | `applybot/worker.py` | The approval gate and daily limits |
 | `applybot/rehearse.py` | The guard that catches the application during a rehearsal |
 | `applybot/finder.py`, `filters.py`, `names.py`, `links.py`, `net.py` | Feed, company boards, pasted links |
+| `applybot/postings.py` | The text of a posting, and its sentences about who can apply |
 | `applybot/web.py` | Review page, reachable from this computer only |
 | `applybot/config.py`, `ask.py`, `cli.py` | Settings, first-time questions, commands |
 | `applybot/log.py` | The log, which never holds personal details |

@@ -108,7 +108,7 @@ def test_a_resume_that_cannot_be_read_holds_up_only_its_own_job(worker, store, a
 
 
 def test_the_list_says_how_many_forms_wait_for_the_connection(worker, store, add):
-    _, second = add("greenhouse.html?1", "greenhouse"), add("greenhouse.html?2", "greenhouse")
+    first, second = add("greenhouse.html?1", "greenhouse"), add("greenhouse.html?2", "greenhouse")
     for job_id in (first, second):
         store.move(job_id, "new", apply_url="http://127.0.0.1:9/")
     assert worker.notes() == []
@@ -141,7 +141,7 @@ def test_the_list_says_how_many_windows_are_open(worker, store, add):
 
 @pytest.mark.skipif(os.name == "nt", reason="sends a Unix signal")
 def test_the_helper_program_of_the_browser_can_die(worker, store, add, monkeypatch):
-    first, second = add("greenhouse.html?1", "greenhouse"), add("greenhouse.html?2", "greenhouse")
+    _, second = add("greenhouse.html?1", "greenhouse"), add("greenhouse.html?2", "greenhouse")
     assert worker.step() == "questions"
     ours = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()
     [os.kill(int(pid), signal.SIGKILL) for pid in ours]

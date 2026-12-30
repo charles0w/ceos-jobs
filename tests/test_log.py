@@ -7,7 +7,7 @@ import urllib.error
 
 import pytest
 import yaml
-from test_real_forms import BUTTON, HEAD, NAME, RESUME, field
+from pages import BUTTON, HEAD, NAME, RESUME, field
 
 from conftest import instead_of_sleeping
 from applybot import cli, config, finder, form, log

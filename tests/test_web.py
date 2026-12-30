@@ -844,6 +844,7 @@ def test_the_list_says_when_the_forms_of_a_site_stopped_working(web, put):
         put("failed", ats="ashby", note=note)
     for _ in range(4):  # nobody's fault, or yours
         put("failed", ats="ashby", note="this posting is closed")
+        put("failed", ats="ashby", note=finder.TAKEN_DOWN)
         put("failed", ats="greenhouse", note="The site could not be reached.")
         put("failed", ats="lever", note="no résumé in profile.yaml fits this job")
         put("skipped", ats="ashby")
@@ -1076,3 +1077,66 @@ def test_nothing_sticks_out_sideways(live, put, width):
     for path in ("/", f"/job/{job_id}"):
         live.goto(live.base + path)
         assert live.evaluate("document.documentElement.scrollWidth") <= width
+
+
+# -- what the posting says, and what you wrote before ----------------------------
+
+ESSAY = "I like how Initech Robotics tests its arms in the open, and I built a small one myself last summer."
+
+
+def test_the_posting_is_quoted_above_the_questions(web, put):
+    said = "Rising juniors only, graduating in 2028. This position is ineligible for visa sponsorship."
+    page = web.text(f"/job/{put(posting=f'About us{EVIL}{chr(10)}{said}')}")
+    assert page.index("The posting says") < page.index("ineligible for visa sponsorship.") < page.index("The whole posting") < page.index("First name")
+    assert "It can miss some" in page and "Year of study or graduation:" in page and EVIL not in page
+    assert "found no sentence" in web.text(f"/job/{put(posting='We build things.')}")
+    assert "The posting says" not in web.text(f"/job/{put()}")
+
+
+def test_earlier_long_answers_are_offered_under_an_empty_box(web, put, store):
+    essay = lambda text, source="you": dict(q("Why us", "textarea", text), source=source)
+    first = put("submitted", [essay(ESSAY)], company="Initech Robotics")
+    put("submitted", [essay(ESSAY), q("Bio", "textarea", "Not typed by you. " * 9)], company="Globex")  # newer, the same words
+    put("skipped", [essay("Short."), essay(EVIL * 3), dict(q("City", "select", "x" * 99, ["x" * 99]), source="you")], company="Hooli")
+    assert [e["company"] for e in store.earlier(0)] == ["Hooli", "Globex"] and store.earlier(0, most=1)[0]["company"] == "Hooli"
+    page = web.text(f"/job/{put()}")
+    assert "Your earlier answers (2)" in page and EVIL not in page and "Not typed by you" not in page
+    assert "Your earlier answers" not in web.text(f"/job/{put(answers=[essay('Mine already')])}")
+    assert "Your earlier answers" not in web.text(f"/job/{put('submitted')}")
+    assert store.earlier(first)[1]["text"] == ESSAY
+
+
+@pytest.mark.parametrize("company, text, warned", [
+    ("Initech Robotics", ESSAY, True), ("Initech, Inc.", ESSAY, True), ("initechrobotics", ESSAY, True),
+    ("Robotics Research Inc", ESSAY.replace("Initech ", ""), True), ("Globex", ESSAY, False), ("Smart Tech Labs", ESSAY, False),
+])
+def test_an_earlier_answer_that_names_the_other_company(web, put, company, text, warned):
+    put("submitted", [dict(q("Why us", "textarea", text), source="you")], company=company)
+    assert (f"This text names {company}" in web.text(f"/job/{put()}")) == warned
+    assert "This text names" not in web.text(f"/job/{put(company=company)}")
+
+
+def test_an_earlier_answer_goes_in_the_box_and_is_not_saved(live, put, store):
+    put("submitted", [dict(q("Why us", "textarea", ESSAY + "\n\nBye"), source="you")], company="Initech")
+    job_id = put(answers=[q("Why us (40 words max)", "textarea")])
+    live.goto(f"{live.base}/job/{job_id}")
+    box = live.get_by_role("textbox", name="Why us")
+    assert not live.get_by_role("button", name="Put this in the box").is_visible()
+    live.get_by_text("Your earlier answers (1)").click()
+    live.get_by_role("button", name="Put this in the box").click()
+    assert box.input_value() == ESSAY + "\n\nBye" and live.get_by_text(f"{len(ESSAY.split()) + 1} of 40 words").is_visible()
+    box.fill("My own words")
+    live.get_by_role("button", name="Put this in the box").click()
+    assert box.input_value() == "My own words\n\n" + ESSAY + "\n\nBye"  # what you typed is never replaced
+    assert store.get(job_id)["answers"][0]["value"] is None and store.get(job_id)["status"] == "ready"
+    assert live.errors == []
+
+
+def test_a_long_posting_fits_a_phone(live, put):
+    live.set_viewport_size({"width": 360, "height": 800})
+    word = "W" * 300
+    put("submitted", [dict(q(word, "textarea", ESSAY + word), source="you")], company=word)
+    live.goto(f"{live.base}/job/{put(posting=f'Must be authorized to work in {word}.{chr(10)}' + word * 9)}")
+    for summary in live.locator(".earlier summary").all():
+        summary.click()
+    assert live.evaluate("document.documentElement.scrollWidth") <= 360

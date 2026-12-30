@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from applybot import cli, config, form, worker as working
+from applybot import cli, config, form, postings, worker as working
 from applybot.links import Link
 from applybot.store import STATUS, Store, file_hash, plan_hash
 from applybot.web import create
@@ -69,6 +69,14 @@ def quick_pages(monkeypatch, request):
         monkeypatch.setattr(working, "SETTLE", 100)
         for name, ms in dict(LOOK=100, LIST=200, KEY=0, SEARCH=50, LEAVE=100).items():
             monkeypatch.setattr(form, name, ms)
+
+
+@pytest.fixture(autouse=True)
+def no_postings(monkeypatch):
+    """Preparing a job asks the site for the posting's text. The tests never ask a real one."""
+    def offline(url, etag=None):
+        raise OSError("no network in tests")
+    monkeypatch.setattr(postings, "fetch", offline)
 
 
 @pytest.fixture
