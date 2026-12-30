@@ -490,11 +490,35 @@ def test_start_and_stop(cfg, site):
     assert " started: applybot " in log and " stopped: KeyboardInterrupt" in log and key not in log
 
 
+@pytest.mark.skipif(os.name == "nt", reason="sends a Unix signal")
+def test_stopping_does_not_wait_forever_for_a_browser_that_hangs(cfg, site):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        write("settings.yaml", yaml.safe_dump({**cfg.settings, "port": s.getsockname()[1], "feed_url": site.base + "/feed.json"}))
+    p = subprocess.Popen([sys.executable, "-c", "from applybot import cli; cli.LEAVE = 1; cli.main(['run'])"], text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "APPLYBOT_HEADLESS": "1"})
+    helpers = []
+    try:
+        while "Ctrl+C" not in p.stdout.readline():
+            assert p.poll() is None
+        time.sleep(2)
+        helpers = [int(pid) for pid in subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()]
+        assert helpers
+        [os.kill(pid, signal.SIGSTOP) for pid in helpers]
+        p.send_signal(signal.SIGINT)
+        assert p.wait(timeout=15) == 0
+    finally:
+        [os.kill(pid, signal.SIGKILL) for pid in helpers]
+        p.kill()
+    assert "Stopped." in p.stdout.read()
+
+
 def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeypatch, capsys):
     with socket.socket() as one, socket.socket() as two:
         one.bind(("127.0.0.1", 0)), two.bind(("127.0.0.1", 0))
         port, second = one.getsockname()[1], two.getsockname()[1]
     opened, cfg.settings["port"] = [], port
+    cfg.settings.update(feed_url="", watch_feed_boards=False)  # the search goes on after the test, and must find nothing
     monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
     monkeypatch.setattr(cli, "look_once", lambda *_: None)

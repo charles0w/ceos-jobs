@@ -4,6 +4,7 @@ import signal
 import sqlite3
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,8 +12,9 @@ from conftest import instead_of_sleeping
 from applybot import cli, worker as working
 from applybot.config import ConfigError
 from applybot.form import FormError
+from applybot.links import Link
 from applybot.plan import read_again_if_changed
-from applybot.store import STEPS, NewerFile, Store, file_hash
+from applybot.store import MAYBE_SENT, STEPS, NewerFile, Store, file_hash, midnight
 
 
 def approve(store, job_id):
@@ -32,7 +34,7 @@ def test_no_connection_costs_no_job_and_no_approval(worker, store, add, site, mo
     assert [worker.step() for _ in range(3)] == ["later", "later", None]  # each once, then it rests
     assert (store.get(sent)["status"], store.get(waiting)["status"]) == ("approved", "new")
     monkeypatch.setattr(working.Worker, "_open", staticmethod(goto))
-    worker.later = {i: (since, 0) for i, (since, _) in worker.later.items()}
+    worker.later = {i: (tries, 0) for i, (tries, _) in worker.later.items()}
     assert [worker.step() for _ in range(2)] == ["submitted", "questions"] and len(site.received) == 1
 
 
@@ -40,7 +42,7 @@ def test_a_site_that_never_answers_is_given_up_on(worker, store, add):
     job_id = add("greenhouse.html", "greenhouse")
     store.move(job_id, "new", apply_url="http://127.0.0.1:9/")
     assert worker.step() == "later"
-    worker.later[job_id] = (0, 0)
+    worker.later[job_id] = (working.GIVE_UP, 0)
     assert worker.step() == "failed" and "could not be reached" in store.get(job_id)["note"]
 
 
@@ -73,6 +75,66 @@ def test_only_what_the_site_did_counts_as_a_broken_site(worker, store, add, monk
         add(f"greenhouse.html?{n}", "greenhouse")
         assert worker.step() == "failed"
     assert store.failing_sites() == (["greenhouse"] if site_failed else [])
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The worker's clock, with `ahead` seconds that nobody noticed passing."""
+    clock = SimpleNamespace(ahead=0)
+    monkeypatch.setattr(working, "time", SimpleNamespace(**{**vars(time), "time": lambda: time.time() + clock.ahead}))
+    return clock
+
+
+def test_a_weekend_asleep_is_not_a_weekend_of_trying(worker, store, add, monkeypatch, clock):
+    job_id = add("greenhouse.html", "greenhouse")
+    worker.step()
+    approve(store, job_id)
+    goto = working.Worker._open
+    monkeypatch.setattr(working.Worker, "_open", staticmethod(lambda page, job: goto(page, dict(job, apply_url="http://127.0.0.1:9/"))))
+    assert worker.step() == "later"
+    clock.ahead = 3 * 86400  # and the wifi is not back yet
+    assert worker.step() == "later" and store.get(job_id)["status"] == "approved"
+
+
+@pytest.fixture
+def found(store, site):
+    """Queue a job as the search does, posted `days` ago."""
+    def _found(page, days=0):
+        url = f"{site.base}/{page}"
+        return store.add(Link("greenhouse", "acme", "1", url, url), company="Acme", title="Intern", url=url, source="feed",
+                         posted_at=time.time() - days * 86400)
+    return _found
+
+
+def test_a_busy_site_is_not_asked_for_every_job_in_the_queue(worker, found, site, monkeypatch, clock):
+    asked = []
+
+    def busy(self):
+        asked.append(self.path)
+        self.send_response(429)
+        self.end_headers()
+    for n in range(10):
+        found(f"greenhouse.html?{n}")
+    with monkeypatch.context() as m:
+        m.setattr(site.RequestHandlerClass, "do_GET", busy)
+        assert [worker.step() for _ in range(5)] == ["later"] * 3 + [None] * 2 and len(asked) == 3
+        clock.ahead += 61
+        assert [worker.step() for _ in range(2)] == ["later", None] and len(asked) == 4  # one try a minute
+    clock.ahead += 61
+    assert [worker.step() for _ in range(2)] == ["questions"] * 2  # and at full speed once it works again
+
+
+def test_forms_read_again_do_not_use_up_the_day(worker, cfg, store, found):
+    cfg.settings["max_prepared_per_day"] = 2
+    found("greenhouse.html?1", 5), found("greenhouse.html?2", 4)
+    assert [worker.step() for _ in range(3)] == ["questions", "questions", None]
+    with store.db() as db:
+        db.execute("UPDATE jobs SET prepared_at = prepared_at - 86400")  # that was yesterday
+    read_again_if_changed(cfg, store)
+    cfg.profile["education"]["gpa"] = 3.1
+    assert read_again_if_changed(cfg, store) == 2
+    fresh = found("greenhouse.html?3")
+    assert [worker.step() for _ in range(3)] == ["questions"] * 3 and store.get(fresh)["status"] == "questions"
 
 
 def run_until(worker, monkeypatch, steps):
@@ -232,6 +294,73 @@ def test_three_daily_copies_are_kept(store):
     assert [Store(p).meta("day") for p in store.copies()] == [4, 3, 2]
     if os.name != "nt":
         assert {p.stat().st_mode & 0o777 for p in store.copies()} == {0o600}
+
+
+def test_going_back_to_a_copy_sends_nothing_again(worker, store, add, site):
+    job_id = add("greenhouse.html", "greenhouse")
+    worker.step()
+    approve(store, job_id)
+    store.back_up_daily()  # as `run` does before it sends what waits
+    assert worker.step() == "submitted"
+    for end in ("", "-wal", "-shm"):  # as the README says
+        if (file := store.path.with_name(store.path.name + end)).exists():
+            file.rename(store.path.with_name("away" + end))
+    store.copies()[0].rename(store.path)
+    assert worker.step() is None and len(site.received) == 1
+    assert store.get(job_id)["status"] == "ready" and store.get(job_id)["note"] == MAYBE_SENT
+
+
+def test_a_damaged_file_never_replaces_a_good_copy(store, add):
+    for n in range(300):
+        add(f"x?{n}", "greenhouse")
+    store.back_up()
+    with store.db() as db:
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    with open(store.path, "r+b") as file:
+        file.seek(6 * 4096)
+        file.write(b"\xff" * 4096)
+    for _ in range(3):
+        with pytest.raises(sqlite3.DatabaseError, match="malformed"):
+            store.back_up()
+    assert len(store.copies()) == 1 and Store(store.copies()[0]).counts() == {"new": 300}
+
+
+def test_the_day_gets_its_copy_while_applybot_keeps_running(cfg, store, monkeypatch):
+    store.back_up_daily()
+    os.utime(store.copies()[0], (0, 0))
+    monkeypatch.setattr(cli, "look_once", lambda *_: None)
+
+    def keep_working(_):
+        until = time.monotonic() + 20
+        while len(store.copies()) < 2 and time.monotonic() < until:
+            time.sleep(0.05)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli, "keep_working", keep_working)
+    monkeypatch.setenv("APPLYBOT_HEADLESS", "1")
+    cfg.settings.update(port=0, feed_url="", watch_feed_boards=False)  # the search goes on after the test
+    with pytest.raises(KeyboardInterrupt):
+        cli._run(cfg, store)
+    assert len(store.copies()) == 2
+
+
+def test_a_clock_that_was_wrong_for_a_while(store, add):
+    store.back_up()
+    os.utime(store.copies()[0], (time.time() + 9e7,) * 2)
+    store.back_up_daily()
+    assert len(store.copies()) == 2
+    later = add("x", "greenhouse")
+    store.move(later, "submitted", submitted_at=time.time() + 9e7)
+    assert store.count_since("submitted_at", midnight()) == 0  # or the daily limit would be reached every day until then
+
+
+def test_an_update_from_the_first_version_notices_a_changed_profile(worker, cfg, store, add):
+    add("greenhouse.html", "greenhouse")
+    worker.step()
+    read_again_if_changed(cfg, store)
+    with store.db() as db:  # it only kept the first of the two, under another name
+        db.execute("UPDATE meta SET name='filled_from', value=json_extract(value, '$[0]') WHERE name='filled_with'")
+        db.execute("UPDATE meta SET value=json_quote(value) WHERE name='filled_from'")
+    assert read_again_if_changed(cfg, store) == 1
 
 
 def test_an_update_reads_waiting_forms_again_but_not_approved_ones(worker, cfg, store, add):

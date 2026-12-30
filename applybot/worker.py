@@ -24,7 +24,9 @@ SETTLE = 1200     # ms for a page to finish drawing its form
 
 
 TRY_AGAIN = 300  # seconds until a form that could not be reached is tried again
-GIVE_UP = 86400  # and for how long
+GIVE_UP = 288    # and how many times: a day of trying, however long the computer sleeps in between
+IN_A_ROW = 3     # after so many it is the connection or the site, so the others wait too, and go one at a time
+HOLD = 60        # seconds between those
 KEEP_PREVIEWS = 30 * 86400
 
 
@@ -80,7 +82,8 @@ class Worker:
         self.reader = self.window = None  # hidden browser for reading, visible one for submitting
         self.open_pages: dict[int, object] = {}
         self.unsaid: list[int] = []  # jobs that were read since the last "14 to review"
-        self.later: dict[int, tuple[float, float]] = {}  # job: (first time it could not be reached, when to try again)
+        self.later: dict[int, tuple[int, float]] = {}  # job: (how many times it could not be reached, when to try again)
+        self.missed, self.hold = 0, 0.0  # forms in a row that could not be reached, and until when to leave them all alone
         self.trouble: tuple[float, str] | None = None  # since when nothing works, and why
         self._settle_interrupted()
         self._drop_old_previews()
@@ -241,7 +244,7 @@ class Worker:
             status = "questions" if missing(answers) else "ready"
             notes = [job["note"], "Preview: " + "; ".join(trouble) if trouble else ""]
             self.store.move(job["id"], status, only_from=("new",), as_of=job["updated_at"], answers=answers, posting=posting, resume=str(resume),
-                            resume_hash=file_hash(resume), prepared_at=time.time(),
+                            resume_hash=file_hash(resume), prepared_at=job["prepared_at"] or time.time(),
                             note=" ".join(filter(None, notes)))
         except Unreachable as err:
             status = self._put_off(job, err, "new")
@@ -267,12 +270,13 @@ class Worker:
 
     def _put_off(self, job: dict, err: Exception, was: str) -> str:
         """Wifi drops and laptops wake up offline. Leave the job as it is, approval included, and try again later."""
-        now = time.time()
-        since, _ = self.later.get(job["id"], (now, 0))
-        if self.guard or now - since > GIVE_UP:  # a rehearsal has no later
+        tries = self.later.get(job["id"], (0, 0))[0] + 1
+        if self.guard or tries > GIVE_UP:  # a rehearsal has no later
             self.later.pop(job["id"], None)
             return self._fail(job, err, was)
-        self.later[job["id"]] = since, now + TRY_AGAIN
+        self.missed += 1
+        self.later[job["id"]] = tries, time.time() + TRY_AGAIN
+        self.hold = time.time() + HOLD if self.missed >= IN_A_ROW else 0
         return "later"
 
     def _fail(self, job: dict, err: Exception, was: str) -> str:
@@ -443,12 +447,14 @@ class Worker:
         self._settle_interrupted()
         self._close_finished()
         s, today, now = self.cfg.settings, midnight(), time.time()
+        if now < self.hold <= now + HOLD:
+            return None
         away = [i for i, (_, again) in self.later.items() if now < again <= now + TRY_AGAIN]
         if (job := self.store.next("approved", away)) and \
                 self.store.count_since("submitted_at", today) < s["max_submitted_per_day"]:
             result = self.submit(job)
             if result != "later":
-                self.later.pop(job["id"], None)
+                self._reached(job)
                 notify(f"{job['company']}, {job['title']}: {STATUS.get(result, 'changed by you')}")
             return result
         job = self.store.next("new", away)
@@ -456,12 +462,16 @@ class Worker:
                     self.store.count_since("prepared_at", today) < s["max_prepared_per_day"]):
             result = self.prepare(job)
             if result != "later":
-                self.later.pop(job["id"], None)
+                self._reached(job)
             if result in ("ready", "questions"):
                 self.unsaid.append(job["id"])
             return result
         self._say_what_was_read()
         return None
+
+    def _reached(self, job: dict) -> None:
+        self.later.pop(job["id"], None)
+        self.missed = 0
 
     def _say_what_was_read(self) -> None:
         """Once for all of them, because 25 forms in a row are one piece of news."""

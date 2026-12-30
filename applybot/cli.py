@@ -28,6 +28,7 @@ from .answers import files_to_add, missing
 from .net import BadReply
 from .store import NewerFile, Store
 
+LEAVE = 10  # seconds that closing the browser may take when you stop
 # Everything that a bad connection or a surprising reply can raise.
 BAD_REPLY = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError)
 
@@ -146,6 +147,15 @@ def look_once(store, settings: dict) -> None:
         log.trouble("search", err)
 
 
+def copy_daily(store) -> None:
+    """Not only at the start, because `run` goes on for months."""
+    try:
+        store.back_up_daily()
+    except Exception as err:
+        print(f"Could not make today's copy of your job list, will try again: {err}", file=sys.stderr)
+        log.trouble("daily copy", err)
+
+
 def keep_working(worker) -> None:
     """One step after another, for months. Trouble that lasts, like a full disk, only makes it wait longer in between."""
     from .worker import why
@@ -170,6 +180,13 @@ def keep_working(worker) -> None:
         wait = min(wait * 2, 600)
 
 
+def _leave() -> None:
+    """Playwright waits half a minute for a browser that does not close, and for one that hangs, forever."""
+    log.say("stopped: the browser did not close")
+    print("\nStopped.")
+    os._exit(0)
+
+
 def _run(cfg, store) -> None:
     from werkzeug.serving import make_server
 
@@ -187,7 +204,13 @@ def _run(cfg, store) -> None:
             look_once(store, cfg.settings)
             time.sleep(30)
 
-    threading.Thread(target=look, daemon=True).start()
+    def copy():
+        while True:
+            copy_daily(store)
+            time.sleep(3600)
+
+    for job in (look, copy):
+        threading.Thread(target=job, daemon=True).start()
     # Not "localhost": another program may answer to that name over IPv6.
     page = f"http://127.0.0.1:{port}/?key="
     print(f"Review applications at {page}{store.meta('page_token')}\n"
@@ -199,8 +222,16 @@ def _run(cfg, store) -> None:
         print("The first round of job boards takes about five minutes.")
     if again := read_again_if_changed(cfg, store):
         print(f"Your profile or answers changed, so {again} waiting application{'s are' if again > 1 else ' is'} filled in again.")
-    with worker:
-        keep_working(worker)
+    patience = threading.Timer(LEAVE, _leave)
+    patience.daemon = True
+    try:
+        with worker:
+            try:
+                keep_working(worker)
+            finally:
+                patience.start()
+    finally:
+        patience.cancel()
 
 
 def _init(source: Path | None) -> None:
