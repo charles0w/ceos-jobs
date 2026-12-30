@@ -26,7 +26,7 @@ from playwright.sync_api import sync_playwright
 from . import config, finder, links, log
 from .answers import missing
 from .net import BadReply
-from .store import NewerFile, Store
+from .store import NewerFile, Store, one_line
 
 # Everything that a bad connection or a surprising reply can raise.
 BAD_REPLY = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError)
@@ -240,7 +240,7 @@ def _find(settings: dict) -> None:
                 print(network(err, f"{ats}/{board}"), file=sys.stderr)
     can_fill = lambda i: links.parse(i["url"]).ats in links.AUTO | links.ASSISTED
     for i in sorted(items, key=lambda i: (not can_fill(i), -(i["posted_at"] or 0))):
-        print(f"{'*' if can_fill(i) else ' '} {i['company']} | {i['title']} | {'; '.join(i['places'])} | {i['url']}")
+        print("*" if can_fill(i) else " ", one_line(f"{i['company']} | {i['title']} | {'; '.join(i['places'])} | {i['url']}"))
     print(f"{len(items)} matching job{'' if len(items) == 1 else 's'}, {sum(map(can_fill, items))} on a site applybot can fill in (*). "
           "`run` also checks the companies' own job boards, which takes longer.")
 

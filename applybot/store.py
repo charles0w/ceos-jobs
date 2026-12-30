@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -78,6 +79,11 @@ def file_hash(path: str | Path) -> str:
 
 def bytes_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def one_line(text: str) -> str:
+    """A name as sites give it, without the characters that steer a terminal or can't be saved."""
+    return re.sub("[\\s\x00-\x1f\x7f-\x9f\ud800-\udfff]+", " ", text).strip()
 
 
 def plan_hash(answers: list[dict], resume_hash: str, job_key: str) -> str:
@@ -213,8 +219,8 @@ class Store:
                 "INSERT INTO jobs (key, ats, board, job_id, company, title, location, url, apply_url,"
                 " source, posted_at, found_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT (key) DO NOTHING",
-                (link.key, link.ats, link.board, link.job_id, company or link.board or "Unknown company",
-                 title or "Unknown role", location or "", url, link.apply_url, source, posted_at, now, now))
+                (link.key, link.ats, link.board, link.job_id, one_line(company or "") or link.board or "Unknown company",
+                 one_line(title or "") or "Unknown role", one_line(location or ""), url, link.apply_url, source, posted_at, now, now))
             return cur.lastrowid if cur.rowcount else None
 
     def get(self, job_id: int) -> dict | None:

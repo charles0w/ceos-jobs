@@ -450,6 +450,13 @@ def test_company_names_a_windows_console_cannot_show(run, cfg, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="sends a Unix signal")
+def test_a_job_can_not_steer_the_terminal(cfg, capsys, monkeypatch):
+    monkeypatch.setattr(finder, "fetch", lambda *a, **k: ([], None))
+    monkeypatch.setattr(finder, "from_feed", lambda *a: [dict(company="Acme\x1b]0;x\x07", title="Intern\r", places=[], url="https://x.example/1", posted_at=1)])
+    assert cli.main(["find"]) == 0
+    assert capsys.readouterr().out.startswith("  Acme ]0;x | Intern | | https://x.example/1\n")
+
+
 def test_start_and_stop(cfg, site):
     """Really start it, load the page, press Ctrl+C the way a terminal does."""
     with socket.socket() as s:
