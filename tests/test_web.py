@@ -659,6 +659,12 @@ def test_an_answer_that_names_the_company_is_not_remembered_for_others(web, put,
     assert store.saved() == {"initech|why us": "I love Initech."} and store.get(other)["status"] == "questions"
 
 
+def test_a_waiting_job_can_be_read_next(web, put, store):
+    waits = [put("new", [], source="feed", posted_at=1e9 - i) for i in range(2)]
+    web.post(waits[1], web.form(waits[1], "move").data, "next", "move")
+    assert store.next("new")["id"] == waits[1] and "next" not in web.form(waits[1], "move").buttons
+
+
 def test_consent_and_unreadable_questions_cannot_be_remembered(web, put, store):
     answers = [q("I agree to the terms", "checkbox"), q("(question with no label, see the preview)"),
                q("Employer"), q("Employer", n=1), q("Fine")]
