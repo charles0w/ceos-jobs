@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import force
+from conftest import approve, force
 from applybot.links import greenhouse
 from applybot.store import file_hash, plan_hash
 from applybot.worker import Worker
@@ -143,6 +143,15 @@ def test_daily_limit(cfg, worker, store, add, site):
     worker.step()
     job = store.get(job_id)
     force(store, job_id, "approved", approved_hash=plan_hash(job["answers"], file_hash(job["resume"]), job["key"]))
+    assert worker.step() is None and site.received == []
+
+
+def test_daily_limit_counts_what_may_have_been_sent(cfg, worker, store, add, site):
+    cfg.settings["max_submitted_per_day"] = 1
+    unclear, waiting = add("greenhouse.html?1", "greenhouse"), add("greenhouse.html?2", "greenhouse")
+    worker.step(), worker.step()
+    force(store, unclear, "check")
+    approve(store, waiting, **{REL: "No"})
     assert worker.step() is None and site.received == []
 
 

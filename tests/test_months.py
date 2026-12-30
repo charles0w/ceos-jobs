@@ -46,6 +46,18 @@ def test_a_site_that_never_answers_is_given_up_on(worker, store, add):
     assert worker.step() == "failed" and "could not be reached" in store.get(job_id)["note"]
 
 
+def test_a_laptop_that_slept_for_days_keeps_the_approval(worker, store, add, monkeypatch):
+    job_id = add("greenhouse.html", "greenhouse")
+    worker.step()
+    approve(store, job_id)
+    goto, now = working.Worker._open, time.time()
+    monkeypatch.setattr(working.Worker, "_open", staticmethod(
+        lambda page, job: goto(page, dict(job, apply_url="http://127.0.0.1:9/"))))
+    assert worker.step() == "later"
+    monkeypatch.setattr(working.time, "time", lambda: now + 3 * 86400)  # opened on Monday, before the wifi is back
+    assert worker.step() == "later" and store.get(job_id)["status"] == "approved"
+
+
 def test_a_result_that_could_not_be_written_down_is_asked_about(worker, store, add, site, monkeypatch):
     job_id = add("greenhouse.html", "greenhouse")
     worker.step()
@@ -361,6 +373,24 @@ def test_an_update_from_the_first_version_notices_a_changed_profile(worker, cfg,
         db.execute("UPDATE meta SET name='filled_from', value=json_extract(value, '$[0]') WHERE name='filled_with'")
         db.execute("UPDATE meta SET value=json_quote(value) WHERE name='filled_from'")
     assert read_again_if_changed(cfg, store) == 1
+def test_a_changed_profile_reaches_every_job_when_it_was_interrupted(cfg, store, add, monkeypatch):
+    jobs = [add(f"x?{n}", "greenhouse") for n in range(2)]
+    for job_id in jobs:
+        store.move(job_id, "ready")
+        store.approve(store.get(job_id), [], "resume")
+    read_again_if_changed(cfg, store)
+    cfg.profile["identity"]["first_name"] = "Samuel"
+    move, left = store.move, [1]
+
+    def killed(*args, **fields):
+        if not left:
+            raise SystemExit
+        return left.pop() and move(*args, **fields)
+    with monkeypatch.context() as m, pytest.raises(SystemExit):
+        m.setattr(store, "move", killed)
+        read_again_if_changed(cfg, store)
+    read_again_if_changed(cfg, store)
+    assert [store.get(job_id)["status"] for job_id in jobs] == ["new", "new"]
 
 
 def test_an_update_reads_waiting_forms_again_but_not_approved_ones(worker, cfg, store, add):

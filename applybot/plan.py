@@ -81,13 +81,15 @@ def read_again_if_changed(cfg: Config, store: Store) -> int:
     now = [bytes_hash(json.dumps([cfg.profile, cfg.answers], sort_keys=True, default=str).encode()),
            bytes_hash(b"".join((here / name).read_bytes() for name in ("answers.py", "plan.py", "form.py", "scan.js")))]
     before = store.meta("filled_with") or [store.meta("filled_from"), ""]  # the first version only kept the profile's
-    store.set_meta("filled_with", now)
-    if before[0] is None or before == now:
+    if before == now:
         return 0
     if before[0] != now[0]:
         waiting, why = ("questions", "ready", "approved"), "you changed your profile or answers file"
     else:  # better rules should reach the forms that wait. What you approved, you have seen
         waiting, why = ("questions", "ready"), "applybot was updated"
-    return sum(store.move(job["id"], "new", only_from=(job["status"],), as_of=job["updated_at"],
-                          note=still(job, f"Filled in again, because {why}."))
-               for job in store.list(*waiting))
+    again = 0 if before[0] is None else sum(
+        store.move(job["id"], "new", only_from=(job["status"],), as_of=job["updated_at"],
+                   note=still(job, f"Filled in again, because {why}."))
+        for job in store.list(*waiting))
+    store.set_meta("filled_with", now)  # last, so that after a stop halfway the rest still gets its turn
+    return again

@@ -51,6 +51,7 @@ A name that starts with an underscore stays in its file.
 | What you typed is never replaced | `plan.resolve` keeps it, or leaves the question blank and shows what you had written | `test_what_you_typed_is_not_swapped_for_another_spelling_from_the_profile` |
 | Trouble with a site is not the job's fault | `Unreachable` leaves the job, and an approval, where they were for a day | `test_no_connection_costs_no_job_and_no_approval` |
 | Only you can open the review page | It answers only to this computer's own names, with the key from the terminal | `test_the_page_opens_only_with_the_key`, `test_other_host_names_are_refused` |
+| Going back to an older copy of the job list sends nothing again | `Store.back_up` takes the approvals out of the copy | `test_going_back_to_a_copy_sends_nothing_again` |
 | One applybot per folder | `cli.only_copy` holds a lock that ends with the program | `test_only_one_copy_runs_on_a_folder` |
 | The log can be shown to others | `log.trouble` takes the kind of an error and the places in the code, never its text | `test_nothing_about_you_or_the_employer_is_ever_in_the_log` |
 

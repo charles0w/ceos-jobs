@@ -308,12 +308,13 @@ class Store:
             return db.execute(f"UPDATE jobs SET {sets} WHERE {where}", args).rowcount == 1
 
     def count_since(self, column: str, since: float) -> int:
-        """How many in the day from `since`. A later time was written while the clock was wrong."""
+        """How many in the day from `since`. A later time was written while the clock was wrong. What may have been
+        sent counts as sent."""
         assert column in ("prepared_at", "submitted_at")
         with self.db() as db:
-            return db.execute(f"SELECT COUNT(*) FROM jobs WHERE {column} BETWEEN ? AND ?"
-                              + (" AND source != 'you'" if column == "prepared_at" else ""),
-                              (since, since + 25 * 3600)).fetchone()[0]  # the day the clocks go back has 25 hours
+            return db.execute(f"SELECT COUNT(*) FROM jobs WHERE {column} BETWEEN ?1 AND ?2" + (
+                " AND source != 'you'" if column == "prepared_at" else " OR status = 'check' AND updated_at BETWEEN ?1 AND ?2"),
+                (since, since + 25 * 3600)).fetchone()[0]  # the day the clocks go back has 25 hours
 
     def failing_sites(self) -> list[str]:
         """Sites where 4 of the last 5 forms could not be read or sent. `site_failed` tells their failures from a closed

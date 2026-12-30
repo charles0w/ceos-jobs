@@ -429,7 +429,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Could not use {file}: {err}", file=sys.stderr)
         if "malformed" in str(err) or "not a database" in str(err):
             print(f"The file is damaged. If there is a {file.name}.1 next to it, that is a copy from an earlier day: move the "
-                  f"damaged file away, with any {file.name}-wal and {file.name}-shm, and rename the copy to {file.name}.", file=sys.stderr)
+                  f"damaged file away, with any {file.name}-wal and {file.name}-shm, and rename the copy to {file.name}. "
+                  "It does not know what you sent after it was made, so check your email before you approve anything.", file=sys.stderr)
     except OSError as err:
         print(f"Could not finish: {err}", file=sys.stderr)
     except (KeyboardInterrupt, EOFError):
