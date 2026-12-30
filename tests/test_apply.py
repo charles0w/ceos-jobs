@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import force
 from applybot.store import file_hash, plan_hash
 from applybot.web import create
 from applybot.worker import Worker
@@ -115,7 +116,7 @@ def test_changed_resume_or_answers_void_the_approval(cfg, worker, store, client,
         else:
             answers = store.get(job_id)["answers"]
             answers[0]["value"] = "Mallory"
-            store.move(job_id, "approved", answers=answers)
+            force(store, job_id, "approved", answers=answers)
         assert worker.step() == "new" and site.received == []
         store.move(job_id, "skipped")
 
@@ -148,7 +149,7 @@ def test_lever_is_filled_but_never_submitted(worker, store, client, add, site):
 
 def test_crash_during_submit_is_not_retried(cfg, store, add):
     job_id = add("greenhouse.html", "greenhouse")
-    store.move(job_id, "submitting")
+    force(store, job_id, "submitting")
     Worker(cfg, store)
     assert store.get(job_id)["status"] == "check"
 
@@ -158,7 +159,7 @@ def test_daily_limit(cfg, worker, store, add, site):
     job_id = add("greenhouse.html", "greenhouse")
     worker.step()
     job = store.get(job_id)
-    store.move(job_id, "approved", approved_hash=plan_hash(job["answers"], file_hash(job["resume"])))
+    force(store, job_id, "approved", approved_hash=plan_hash(job["answers"], file_hash(job["resume"]), job["key"]))
     assert worker.step() is None and site.received == []
 
 

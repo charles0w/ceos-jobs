@@ -1,0 +1,100 @@
+"""From the questions on a form to the answers you review: what the profile knows, what you typed, what is left to you.
+
+No browser here. worker.py reads and fills the form, web.py shows and changes the answers."""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from pathlib import Path
+
+from .answers import Field, Resolver, accept, as_date, as_list, drop_job_dates, missing, norm
+from .config import Config
+from .store import Store, bytes_hash
+
+MAYBE_SENT = "This may already have been sent. Check your email before you apply again."
+
+
+def resolve(cfg: Config, store: Store, job: dict, fields) -> list[dict]:
+    r = Resolver(cfg.profile, cfg.answers, store.saved(), job["company"], job["location"])
+    answers = [r.answer(f) for f in fields]
+    drop_job_dates(answers)
+    # Reading a form again must not lose what you typed for this job. You still approve it again.
+    typed = {k: a for k, a in same_question(job["answers"], [a.dump() for a in answers]).items()
+             if a["source"] in ("you", "cleared")}
+    for a in answers:
+        if was := typed.get(a.key):
+            a.value, a.source, a.also = was["value"], was["source"], []
+            if a.value and not _takes(a, was):  # yours to answer again. The profile never replaces your own words
+                a.value, a.source, a.tried = None, "blank", ", ".join(as_list(was["value"]))
+        if not _fits(a.kind, a.value):
+            a.value, a.source = None, "blank"
+    _whole_dates(answers)
+    return [a.dump() for a in answers]
+
+
+def same_question(old: list[dict], new: list[dict]) -> dict[str, dict]:
+    """The old answers that still belong to the question with their key. When a form gains a second "If yes, please
+    explain", nobody can tell which one yours was for. And one "I agree" never stands for another."""
+    count = lambda answers: Counter(norm(a["label"]) for a in answers)
+    before, now = count(old), count(new)
+    return {a["key"]: a for a in old if before[norm(a["label"])] == now[norm(a["label"])]
+            and (before[norm(a["label"])] == 1 or a["kind"] != "checkbox")}
+
+
+def _takes(a, was: dict) -> bool:
+    try:
+        return a.kind == was["kind"] and accept(a.dump(), was["value"]) == was["value"]
+    except ValueError:
+        return False
+
+
+def _whole_dates(answers) -> None:
+    """A month without its year is worse than a blank: Ashby then fills in the current year by itself."""
+    parts = {a.key: a for a in answers}
+    for a in answers:
+        other = parts.get(a.key.replace(" month#", " year#") if " month#" in a.key else a.key.replace(" year#", " month#"))
+        if other and other is not a and a.source == "profile" and other.value is None:
+            a.value, a.source = None, "blank"
+
+
+def _fits(kind: str, value) -> bool:
+    """A calendar box needs a day. "May 2028" does not name one, so that is for you to answer."""
+    return kind != "date" or value is None or as_date(value) is not None
+
+
+def still(job: dict, note: str) -> str:
+    """A job that may already have gone out keeps saying so, whatever happens to it next."""
+    return f"{note} {MAYBE_SENT}" if MAYBE_SENT in job["note"] else note
+
+
+def refresh_waiting(cfg: Config, store: Store) -> None:
+    """After you save an answer, fill it in on other applications waiting for the same question."""
+    for job in store.list("questions"):
+        fields = [Field(a["label"], a["kind"], a["required"], a["options"], int(a["key"].rsplit("#", 1)[1]),
+                             help=a.get("help", ""))
+                  for a in job["answers"]]
+        # Only blanks are filled in. One the site did not recognize needs your words, not the profile's again.
+        answers = [new if not old["value"] and (new["source"] == "saved" or not old.get("tried")) else old
+                   for old, new in zip(job["answers"], resolve(cfg, store, job, fields))]
+        if answers != job["answers"]:
+            store.move(job["id"], "questions" if missing(answers) else "ready",
+                       only_from=("questions",), as_of=job["updated_at"], answers=answers)
+
+
+def read_again_if_changed(cfg: Config, store: Store) -> int:
+    """After you correct your profile, or update applybot, forms that were filled in before are read again.
+    What you typed for a job stays, and an approval has to be given again."""
+    here = Path(__file__).parent
+    now = [bytes_hash(json.dumps([cfg.profile, cfg.answers], sort_keys=True, default=str).encode()),
+           bytes_hash(b"".join((here / name).read_bytes() for name in ("answers.py", "plan.py", "form.py", "scan.js")))]
+    before = store.meta("filled_with")
+    store.set_meta("filled_with", now)
+    if before in (None, now):
+        return 0
+    if before[0] != now[0]:
+        waiting, why = ("questions", "ready", "approved"), "you changed your profile or answers file"
+    else:  # better rules should reach the forms that wait. What you approved, you have seen
+        waiting, why = ("questions", "ready"), "applybot was updated"
+    return sum(store.move(job["id"], "new", only_from=(job["status"],), as_of=job["updated_at"],
+                          note=still(job, f"Filled in again, because {why}."))
+               for job in store.list(*waiting))

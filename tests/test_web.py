@@ -9,6 +9,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
+from conftest import force
 from applybot import finder, form
 from applybot.links import Link
 from applybot.store import file_hash, plan_hash
@@ -37,7 +38,7 @@ def put(cfg, store):
         n = next(count)
         job_id = store.add(Link(ats, "acme", str(n), url, f"k{n}"), company=company, title=title, url=url, source="you")
         resume = cfg.home / "resume.pdf"
-        store.move(job_id, status, **{**dict(answers=ANSWERS if answers is None else answers, resume=str(resume),
+        force(store, job_id, status, **{**dict(answers=ANSWERS if answers is None else answers, resume=str(resume),
                                              resume_hash=file_hash(resume)), **kw})
         return job_id
     return _put
@@ -194,7 +195,7 @@ def test_approval_is_for_what_the_page_showed(cfg, web, put, store):
     job = store.get(job_id)
     assert job["status"] == "approved"
     assert [a["value"] for a in job["answers"]] == ["Sam", "Line one\nZoë 😀", "No", ["C"], None, "résumé"]
-    assert job["approved_hash"] == plan_hash(job["answers"], file_hash(cfg.home / "resume.pdf"))
+    assert job["approved_hash"] == plan_hash(job["answers"], file_hash(cfg.home / "resume.pdf"), job["key"])
 
 
 def test_opening_and_saving_changes_nothing(web, put, store):
@@ -261,7 +262,7 @@ def test_typing_for_a_question_that_is_gone_is_shown_to_copy(web, put, store):
 def test_typing_survives_when_the_job_moved_on(web, put, store, status, do):
     job_id = put()
     tab = {**web.form(job_id).data, "a1": "My long essay"}
-    store.move(job_id, status)
+    force(store, job_id, status)
     before = store.get(job_id)
     page = web.post(job_id, tab, do).get_data(as_text=True)
     assert "My long essay" in page and "Nothing was changed" in page and store.get(job_id) == before
@@ -301,13 +302,13 @@ def test_two_tabs_at_once_approve_one_of_the_two(web, put, store):
         [t.start() for t in tabs], [t.join() for t in tabs]
         job = store.get(job_id)
         assert job["status"] == "approved" and job["answers"][0]["value"] == job["answers"][1]["value"]
-        assert job["approved_hash"] == plan_hash(job["answers"], job["resume_hash"])
+        assert job["approved_hash"] == plan_hash(job["answers"], job["resume_hash"], job["key"])
 
 
 def test_losing_the_race_never_says_approved(web, put, store, monkeypatch):
     job_id = put()
     data = {**web.form(job_id).data, "a1": "x"}
-    monkeypatch.setattr(store, "move", lambda *a, **k: False)
+    monkeypatch.setattr(store, "approve", lambda *a, **k: False)
     web.post(job_id, data, "approve")
     assert "Approved" not in web.text()
 
@@ -375,7 +376,7 @@ def test_questions_that_look_the_same_to_applybot_cannot_be_approved(web, put, s
 def test_answers_cannot_be_edited_or_approved_in_other_states(web, put, store, status):
     job_id = put()
     data = {**web.form(job_id).data, "a0": "Mallory", "a1": "x"}
-    store.move(job_id, status)
+    force(store, job_id, status)
     before = store.get(job_id)
     for do in ("approve", "save", "", "nonsense"):
         web.post(job_id, data, do)
@@ -411,7 +412,7 @@ def test_every_button_in_every_state(web, put, store, status):
 def test_old_tab_cannot_restart_a_job_that_was_submitted_since(web, put, store):
     job_id = put("yours")
     old = web.form(job_id, "move").data
-    store.move(job_id, "check", note="Pressed submit")
+    force(store, job_id, "check", note="Pressed submit")
     web.post(job_id, old, "retry_unsent", "move")
     assert store.get(job_id)["status"] == "check"
 
@@ -500,8 +501,12 @@ def test_what_you_cleared_is_not_filled_in_again(web, put, store, cfg):
     """Saving any application fills in the others that wait. It must not undo what you decided."""
     waiting = put("questions", [q("Email", value="sam@example.com"), q("GPA"), q("Why us", "textarea")])
     untouched = put("questions", [q("GPA"), q("Why us", "textarea")])
-    web.post(waiting, {**web.form(waiting).data, "a0": ""}, "save")
-    assert [a["value"] for a in store.get(waiting)["answers"]] == [None, "3.8", None]
+    web.post(waiting, {**web.form(waiting).data, "a0": "", "a2": "Because", "r2": "company"}, "save")
+    assert [a["value"] for a in store.get(waiting)["answers"]] == [None, "3.8", "Because"]
+    web.post(untouched, {**web.form(untouched).data, "a1": "", "a0": ""}, "save")
+    assert store.get(untouched)["answers"][0]["value"] is None  # cleared there as well
+    untouched = put("questions", [q("GPA"), q("Why us", "textarea")])
+    web.post(waiting, {**web.form(waiting).data, "r2": "company"}, "save")
     assert store.get(waiting)["answers"][0]["source"] == "cleared"
     assert store.get(untouched)["answers"][0]["value"] == "3.8"
 
@@ -538,7 +543,7 @@ def test_missing_or_changed_resume(cfg, web, put, store):
     shown = Form(res.get_data(as_text=True), "save").data
     web.post(job_id, shown, "approve")
     job = store.get(job_id)
-    assert job["status"] == "approved" and job["approved_hash"] == plan_hash(job["answers"], file_hash(resume))
+    assert job["status"] == "approved" and job["approved_hash"] == plan_hash(job["answers"], file_hash(resume), job["key"])
 
 
 def test_busy_database_keeps_your_typing(web, put, store, monkeypatch):
@@ -547,7 +552,7 @@ def test_busy_database_keeps_your_typing(web, put, store, monkeypatch):
 
     def busy(*a, **k):
         raise sqlite3.OperationalError("database is locked")
-    monkeypatch.setattr(store, "move", busy)
+    monkeypatch.setattr(store, "approve", busy)
     res = web.post(job_id, data, "approve")
     assert res.status_code == 503 and Form(res.get_data(as_text=True), "save").data["a1"] == "Essay"
 
@@ -832,7 +837,7 @@ def test_the_page_keeps_its_promise_that_nothing_you_type_is_lost(live, put, sto
     job_id = put()
     live.goto(f"{live.base}/job/{job_id}")
     live.get_by_role("textbox", name="Why us").fill("My long essay")
-    store.move(job_id, status)
+    force(store, job_id, status)
     live.get_by_text("Nothing you type is lost").wait_for(timeout=9000)
     live.get_by_role("button", name="Save, do not send").click()
     live.get_by_text("My long essay").wait_for()

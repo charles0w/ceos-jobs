@@ -4,10 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 # new        found or pasted, form not read yet
@@ -26,8 +28,20 @@ STATUS = {
     "yours": "Finish by hand", "check": "May or may not have been sent", "failed": "Stopped before sending",
     "skipped": "Skipped",
 }
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS jobs (
+# Where a job may come from, by where it goes. approved and submitting are missing on purpose: approve() and claim()
+# are the only ways in.
+FROM = {
+    "new": ("new", "questions", "ready", "approved", "failed", "yours", "check", "submitted", "skipped"),
+    "questions": ("new", "questions", "ready", "approved", "submitted", "skipped"),
+    "ready": ("new", "questions", "ready", "approved", "submitted", "skipped"),
+    "yours": ("new", "approved", "submitting", "yours"),
+    "failed": ("new", "approved"),
+    "check": ("submitting", "check"),
+    "submitted": ("new", "questions", "ready", "approved", "submitting", "yours", "check", "failed", "skipped"),
+    "skipped": ("new", "questions", "ready", "approved", "yours", "failed", "check"),
+}
+# How the file came to look as it does. Only ever add a step at the end: people have files of every age.
+STEPS = ("""CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, ats TEXT NOT NULL, board TEXT, job_id TEXT,
   company TEXT NOT NULL, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
   url TEXT NOT NULL, apply_url TEXT NOT NULL, source TEXT NOT NULL,
@@ -37,8 +51,21 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status);
 CREATE TABLE IF NOT EXISTS saved (scope TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-"""
+CREATE TABLE IF NOT EXISTS boards (
+  ats TEXT NOT NULL, board TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', own_name TEXT NOT NULL DEFAULT '',
+  fed INTEGER NOT NULL DEFAULT 0, probe TEXT, etag TEXT,
+  checked_at REAL NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0, fails INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (ats, board));
+CREATE TABLE IF NOT EXISTS feed_refused (key TEXT PRIMARY KEY);
+""", """
+ALTER TABLE jobs ADD COLUMN posting TEXT NOT NULL DEFAULT '';
+""")
+COPIES = 3  # how many earlier copies of the file are kept, at most one a day
 TRY = 1  # seconds between looks at a file that another program holds
+
+
+def midnight() -> float:
+    return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
 
 def file_hash(path: str | Path) -> str:
@@ -49,10 +76,37 @@ def bytes_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def plan_hash(answers: list[dict], resume_hash: str) -> str:
-    """Fingerprint of exactly what you approved: every question, answer, and the résumé file."""
-    body = [[a["key"], a["kind"], a["options"], a["value"]] for a in answers]
-    return hashlib.sha256(json.dumps([body, resume_hash]).encode()).hexdigest()
+def plan_hash(answers: list[dict], resume_hash: str, job_key: str) -> str:
+    """Fingerprint of exactly what you approved: the posting, every question with the text under it, every answer,
+    and the résumé file."""
+    body = [[a["key"], a["kind"], a["options"], a.get("help", ""), a["value"]] for a in answers]
+    return hashlib.sha256(json.dumps([job_key, body, resume_hash]).encode()).hexdigest()
+
+
+_CLAIMED = object()
+
+
+class Permit:
+    """Permission to press Submit on one job, once. Only Store.claim() makes one, and form.press_submit() needs one."""
+    def __init__(self, job_id: int, made_by: object):
+        if made_by is not _CLAIMED:
+            raise TypeError("only Store.claim() gives permission to submit")
+        self.job_id, self._used = job_id, False
+
+    def spend(self) -> None:
+        if self._used:
+            raise RuntimeError("Submit is never pressed twice")
+        self._used = True
+
+
+def holds(job: dict, resume_hash: str) -> bool:
+    """Whether your approval still covers this job as it is now."""
+    return job["status"] == "approved" and bool(job["approved_hash"]) \
+        and plan_hash(job["answers"], resume_hash, job["key"]) == job["approved_hash"]
+
+
+class NewerFile(Exception):
+    """The file has columns this version does not know."""
 
 
 class Store:
@@ -63,9 +117,44 @@ class Store:
         path.chmod(0o600)
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
-        with self.db(write=True) as db:
-            for statement in SCHEMA.split(";"):
-                db.execute(statement)
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            used = db.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone()
+        if version > len(STEPS):
+            raise NewerFile(f"{path} was made by a newer applybot. Update this one: run `git pull` and `uv sync`.")
+        if version < len(STEPS):
+            if used:
+                self.back_up()
+            with self.db(write=True) as db:
+                version = db.execute("PRAGMA user_version").fetchone()[0]  # another program may have been faster
+                for step in STEPS[version:]:
+                    for statement in filter(str.strip, step.split(";")):
+                        db.execute(statement)
+                db.execute(f"PRAGMA user_version={len(STEPS)}")
+
+    def copies(self) -> list[Path]:
+        """Earlier copies of the file, newest first."""
+        return [p for n in range(1, COPIES + 1) if (p := self.path.with_name(f"{self.path.name}.{n}")).exists()]
+
+    def back_up(self) -> None:
+        """What you applied to and the answers you saved exist nowhere else."""
+        fresh = self.path.with_name(self.path.name + ".new")
+        fresh.unlink(missing_ok=True)
+        fresh.touch(mode=0o600)
+        source, target = sqlite3.connect(self.path), sqlite3.connect(fresh)
+        try:
+            source.backup(target)
+        finally:
+            source.close()
+            target.close()
+        for n in range(COPIES, 1, -1):
+            older = self.path.with_name(f"{self.path.name}.{n - 1}")
+            if older.exists():
+                os.replace(older, self.path.with_name(f"{self.path.name}.{n}"))
+        os.replace(fresh, self.path.with_name(self.path.name + ".1"))
+
+    def back_up_daily(self) -> None:
+        if not (last := self.copies()) or time.time() - last[0].stat().st_mtime > 86400:
+            self.back_up()
 
     @contextmanager
     def db(self, write: bool = False):
@@ -145,12 +234,13 @@ class Store:
         with self.db() as db:
             return dict(db.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall())
 
-    def next(self, status: str) -> dict | None:
+    def next(self, status: str, but_not: list[int] | tuple = ()) -> dict | None:
         """Links you pasted come first, then the newest postings."""
         with self.db() as db:
             return self._job(db.execute(
-                "SELECT * FROM jobs WHERE status=? ORDER BY source='you' DESC, COALESCE(posted_at, found_at) DESC"
-                " LIMIT 1", (status,)).fetchone())
+                "SELECT * FROM jobs WHERE status=? AND id NOT IN (SELECT value FROM json_each(?))"
+                " ORDER BY source='you' DESC, COALESCE(posted_at, found_at) DESC LIMIT 1",
+                (status, json.dumps(list(but_not)))).fetchone())
 
     def move(self, job_id: int, to: str, *, only_from: tuple[str, ...] | None = None,
              as_of: float | None = None, **fields) -> bool:
@@ -158,15 +248,32 @@ class Store:
 
         `as_of` is the `updated_at` of the copy you worked from. It also refuses when anything changed since:
         while the worker fills in a form, you may stop it, correct an answer and approve again."""
-        fields = {**fields, "status": to}
+        if to not in FROM or "approved_hash" in fields or not set(only_from or ()) <= set(FROM[to]):
+            raise ValueError(f"a job can't be moved to {to!r} like this (from {only_from})")
+        # An approval ends when the job goes anywhere else.
+        return self._update(job_id, only_from or FROM[to], as_of, {**fields, "status": to, "approved_hash": None})
+
+    def approve(self, job: dict, answers: list[dict], resume_hash: str, note: str = "") -> bool:
+        """You approved exactly these answers and this résumé, for this posting. Only the review page calls this."""
+        return self._update(job["id"], ("questions", "ready"), job["updated_at"], dict(
+            status="approved", answers=answers, resume_hash=resume_hash, note=note,
+            approved_hash=plan_hash(answers, resume_hash, job["key"])))
+
+    def claim(self, job: dict, resume_hash: str) -> Permit | None:
+        """The gate. Turns an approval that still holds into permission to press Submit once."""
+        now = self.get(job["id"])  # the row as it is, not the copy that was handed in
+        if not now or now["updated_at"] != job["updated_at"] or not holds(now, resume_hash) \
+                or not self._update(job["id"], ("approved",), now["updated_at"], dict(status="submitting")):
+            return None
+        return Permit(job["id"], _CLAIMED)
+
+    def _update(self, job_id: int, only_from: tuple[str, ...], as_of: float | None, fields: dict) -> bool:
         if "answers" in fields:
             fields["answers"] = json.dumps(fields["answers"])
         # Never the same time twice, so `updated_at` works as a version number.
         sets = ",".join(f"{name}=?" for name in fields) + ", updated_at=MAX(?, updated_at + 0.00001)"
-        where, args = "id=?", [*fields.values(), time.time(), job_id]
-        if only_from:
-            where += f" AND status IN ({','.join('?' * len(only_from))})"
-            args += only_from
+        where = f"id=? AND status IN ({','.join('?' * len(only_from))})"
+        args = [*fields.values(), time.time(), job_id, *only_from]
         if as_of is not None:
             where += " AND updated_at=?"
             args.append(as_of)

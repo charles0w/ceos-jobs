@@ -5,12 +5,12 @@ import json
 import re
 import time
 from collections import Counter
-from datetime import date, datetime
 from pathlib import Path
 
-from .answers import Field, norm
+from .answers import Field, as_date, norm
 
 SCAN = (Path(__file__).parent / "scan.js").read_text(encoding="utf-8")
+LOOK = 500  # ms between looks at the page after pressing submit
 OPTION = '[role="option"]:visible, .select__option:visible'
 SUBMIT = re.compile(r"^\s*submit( application| your application)?\s*$", re.I)
 # "Thank you for your interest" is not here: refusals say it too.
@@ -283,16 +283,6 @@ def _complaint(page, f: Field) -> str:
         return bad ? bad.textContent.trim() : '' }""")
 
 
-def as_date(text: str) -> date | None:
-    """A full calendar date, or None. "May 2028" is not one, and we never make up the day."""
-    for style in ("%Y-%m-%d", "%m/%d/%Y"):
-        try:
-            return datetime.strptime(str(text).strip(), style).date()
-        except ValueError:
-            pass
-    return None
-
-
 def _put(page, f: Field, value) -> None:
     box = page.locator(f.selector)
     if f.kind in ("text", "textarea", "number"):
@@ -498,7 +488,7 @@ def contents(page) -> str:
     return page.evaluate(CONTENTS)
 
 
-def press_submit(page, button, checked: str, wait_ms: int = 25000) -> tuple[str, str]:
+def press_submit(page, button, checked: str, permit, wait_ms: int = 25000) -> tuple[str, str]:
     """Press submit once. Returns what happened, and the site's own words where it gave any.
 
     submitted, blocked (CAPTCHA or code), rejected (answers flagged), refused, or unclear. Also "changed": the
@@ -508,6 +498,7 @@ def press_submit(page, button, checked: str, wait_ms: int = 25000) -> tuple[str,
         {capture: true, once: true})""" % CONTENTS, checked)
     # Postings often say "thank you for your application" up front, so only new sentences count.
     before, address = clean(" ".join(_sentences(page.locator("body").inner_text()))), page.url
+    permit.spend()
     button.click()
     try:
         if page.evaluate("document.documentElement.dataset.applybotStopped"):
@@ -515,8 +506,8 @@ def press_submit(page, button, checked: str, wait_ms: int = 25000) -> tuple[str,
     except Exception:
         if page.is_closed():
             raise  # otherwise the press has already led to another page
-    for _ in range(wait_ms // 500):
-        page.wait_for_timeout(500)
+    for _ in range(wait_ms // LOOK):
+        page.wait_for_timeout(LOOK)
         try:
             body = page.locator("body").inner_text(timeout=5000)
         except Exception:

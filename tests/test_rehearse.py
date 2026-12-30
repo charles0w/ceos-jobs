@@ -8,7 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from playwright.sync_api import sync_playwright
 
-from applybot.rehearse import Guard, is_read, sample
+from applybot.guard import Guard, is_read
+from applybot.rehearse import sample
 
 GRAPHQL = "https://jobs.ashbyhq.com/api/non-user-graphql"
 

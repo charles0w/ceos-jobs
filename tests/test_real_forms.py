@@ -4,10 +4,12 @@ import os
 
 import pytest
 
+from conftest import force
 from applybot import config, form
 from applybot.answers import missing
 from applybot.store import file_hash, plan_hash
-from applybot.worker import MAYBE_SENT, Worker, refresh_waiting
+from applybot.plan import MAYBE_SENT, refresh_waiting
+from applybot.worker import Worker
 
 HEAD = """<!doctype html><title>Form</title><style>[hidden]{display:none}</style>
 <script>
@@ -60,7 +62,7 @@ def approve(store, job_id, **by_label):
             a["value"], a["source"] = by_label[a["label"]], "you"
         if not a["value"]:
             a["source"] = "cleared"  # as the review page does
-    store.move(job_id, "approved", answers=job["answers"], approved_hash=plan_hash(job["answers"], file_hash(job["resume"])))
+    force(store, job_id, "approved", answers=job["answers"], approved_hash=plan_hash(job["answers"], file_hash(job["resume"]), job["key"]))
 
 
 # -- reading -------------------------------------------------------------------
@@ -465,7 +467,7 @@ def test_two_groups_in_one_box(try_form, worker, store):
                    + BUTTON, step=lambda job: None)
     for a, value in zip(job["answers"][2:], ("Yes", "No"), strict=True):
         a["value"] = value
-    store.move(job["id"], "approved", answers=job["answers"], approved_hash=plan_hash(job["answers"], file_hash(job["resume"])))
+    force(store, job["id"], "approved", answers=job["answers"], approved_hash=plan_hash(job["answers"], file_hash(job["resume"]), job["key"]))
     assert worker.submit(store.get(job["id"])) == "submitted"
     assert try_form.sent() == [{"a1": True, "a2": False, "b1": False, "b2": True}]
 
@@ -548,15 +550,16 @@ def test_questions_that_differ_only_in_punctuation_stay_apart(try_form):
 def test_two_answers_under_one_key_are_never_sent(try_form, worker, store):
     def tamper(job):
         answers = job["answers"] + [dict(job["answers"][0], label="First-Name", value="Eve")]
-        store.move(job["id"], "approved", answers=answers, approved_hash=plan_hash(answers, file_hash(job["resume"])))
+        force(store, job["id"], "approved", answers=answers, approved_hash=plan_hash(answers, file_hash(job["resume"]), job["key"]))
         assert worker.submit(store.get(job["id"])) == "new"
     assert try_form(NAME + RESUME + BUTTON, step=tamper)["status"] == "new" and try_form.sent() == []
 
 
-def test_a_job_that_may_have_been_sent_keeps_saying_so(try_form, worker, store):
+def test_a_job_that_may_have_been_sent_keeps_saying_so(try_form, worker, store, monkeypatch):
     def broken(job):
-        store.move(job["id"], "approved", note=MAYBE_SENT)
-        assert worker.submit({**store.get(job["id"]), "apply_url": "http://127.0.0.1:1/"}) == "failed"
+        force(store, job["id"], "approved", note=MAYBE_SENT)
+        monkeypatch.setattr(form, "read", lambda *_: 1 / 0)
+        assert worker.submit(store.get(job["id"])) == "failed"
     assert MAYBE_SENT in try_form(NAME + RESUME + BUTTON, step=broken)["note"]
 
 
@@ -655,7 +658,7 @@ def test_two_workers_press_once(try_form, store, worker, monkeypatch):
     """The step from approved to submitting can be won by one side only."""
     def submit(job):
         real = form.challenged
-        monkeypatch.setattr(form, "challenged", lambda page: store.move(job["id"], "submitting", only_from=("approved",)) and False or real(page))
+        monkeypatch.setattr(form, "challenged", lambda page: force(store, job["id"], "submitting") and False or real(page))
         assert worker.submit(job) == "skipped"
     try_form(NAME + RESUME + BUTTON, step=submit)
     assert try_form.sent() == []

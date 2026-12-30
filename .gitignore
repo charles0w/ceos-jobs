@@ -20,4 +20,7 @@ settings.yaml
 *.db
 *.db-shm
 *.db-wal
+*.db.*
+*.log
+*.log.*
 screenshots/

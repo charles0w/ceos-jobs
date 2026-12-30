@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from applybot import config
+from applybot import config, form, worker
 from applybot.links import Link
-from applybot.store import Store
+from applybot.store import STATUS, Store
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -27,6 +27,18 @@ PROFILE = {
     "self_id": {},
     "resumes": [{"path": "resume.pdf"}],
 }
+
+
+def force(store, job_id, status, **fields):
+    """Put a job in any state, past the rules, to test what happens from there."""
+    return store._update(job_id, tuple(STATUS), None, {**fields, "status": status})
+
+
+@pytest.fixture(autouse=True)
+def quick_pages(monkeypatch):
+    """Local pages are ready at once. Real ones need the pauses."""
+    monkeypatch.setattr(worker, "SETTLE", 100)
+    monkeypatch.setattr(form, "LOOK", 100)
 
 
 @pytest.fixture

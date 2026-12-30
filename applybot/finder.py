@@ -335,26 +335,12 @@ def describe(link: links.Link) -> dict | None:
         return None
 
 
-# -- what the search remembers -------------------------------------------------
-# boards: company boards to check. `name` is what the feed calls the company, blank when it has several names for it.
-#   `own_name` is the board's title, once we asked. `fed` is 1 when the feed names the board, 0 when only you do.
-#   `probe` is a job number, for a Greenhouse board known only by a company page. Its name is looked up from that job.
-#   Then `board` is "?company", or "#job" when a job in your queue is waiting for the answer.
-# feed_refused: jobs whose labels in the feed rule them out. A board shows the same jobs without those labels.
-TABLES = ("""CREATE TABLE IF NOT EXISTS boards (
-  ats TEXT NOT NULL, board TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', own_name TEXT NOT NULL DEFAULT '',
-  fed INTEGER NOT NULL DEFAULT 0, probe TEXT, etag TEXT,
-  checked_at REAL NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0, fails INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (ats, board))""", "CREATE TABLE IF NOT EXISTS feed_refused (key TEXT PRIMARY KEY)")
-
 
 @contextmanager
 def _writing(store):
     """One transaction, so that a thousand rows are one write and not a thousand."""
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
-        for table in TABLES:
-            db.execute(table)
         yield db
 
 
@@ -436,7 +422,7 @@ def record_past(store, urls: list[str]) -> None:
         if job_id := store.add(link, company=link.board or link.ats, title="Applied before", url=url, source="past"):
             store.move(job_id, "submitted")
         elif known := store.by_key(link.key):  # found by itself before you listed it
-            store.move(known["id"], "submitted", approved_hash=None, note="You listed this as already applied.",
+            store.move(known["id"], "submitted", note="You listed this as already applied.",
                        only_from=("new", "questions", "ready", "approved", "yours", "check", "failed", "skipped"))
 
 

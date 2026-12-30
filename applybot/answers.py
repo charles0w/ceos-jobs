@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date
+from datetime import date, datetime
 
 NON_US = re.compile(
     r"\b(uk|united kingdom|(?<!new )england|scotland|wales|britain|british|canad\w*|eu|europe\w*|emea|apac|latam|asia\w*|africa\w*|"
@@ -1111,6 +1111,16 @@ def drop_job_dates(answers: list[Answer]) -> None:
         for a in answers:
             if a.source == "profile" and re.search(r"^(start|end)( date)? (month|year)$", norm(a.label)):
                 a.value, a.source = None, "blank"
+
+
+def as_date(text: str) -> date | None:
+    """A full calendar date, or None. "May 2028" is not one, and we never make up the day."""
+    for style in ("%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(str(text).strip(), style).date()
+        except ValueError:
+            pass
+    return None
 
 
 def is_number(value) -> bool:

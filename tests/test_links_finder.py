@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from conftest import force
 from applybot import filters, finder, links, names, net
 from applybot.worker import Worker
 
@@ -837,7 +838,7 @@ def test_past_applications_are_never_queued_again(store):
 def test_listing_a_job_as_applied_takes_it_out_of_the_queue(store, cfg):
     item = finder.from_feed([row()], cfg.settings)[0]
     job_id = finder.queue(store, item)
-    store.move(job_id, "approved", approved_hash="x")
+    force(store, job_id, "approved", approved_hash="x")
     finder.record_past(store, [item["url"]])
     job = store.get(job_id)
     assert (job["status"], job["approved_hash"]) == ("submitted", None)

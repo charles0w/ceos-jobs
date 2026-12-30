@@ -21,7 +21,7 @@ from playwright.sync_api import sync_playwright
 from . import config, finder, links
 from .answers import missing
 from .net import BadReply
-from .store import Store
+from .store import NewerFile, Store
 
 # Everything that a bad connection or a surprising reply can raise.
 BAD_REPLY = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError)
@@ -81,11 +81,28 @@ def taken(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def only_copy(cfg):
+    """Hold this for as long as we run. The system lets go of it even when we are killed or the battery dies."""
+    held = open(cfg.home / "running", "a+", encoding="utf-8")
+    try:
+        held.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise Stop(f"Applybot is already running on {cfg.home}. Use that one, or stop it first.") from None
+    return held
+
+
 def _run(cfg, store) -> None:
     from werkzeug.serving import make_server
 
     from .web import create
-    from .worker import Worker, read_again_if_changed
+    from .plan import read_again_if_changed
+    from .worker import Worker
 
     port = cfg.settings["port"]
     server = make_server("127.0.0.1", port, create(cfg, store), threaded=True)
@@ -257,7 +274,10 @@ def command(args) -> int:
     elif args.command == "rehearse":
         _rehearse(cfg, args.link, args.json)
     else:
+        held = only_copy(cfg) if args.command == "run" else None  # noqa: F841
         store = Store(cfg.home / "applybot.db")
+        if args.command == "run":
+            store.back_up_daily()
         finder.record_past(store, cfg.settings["already_applied"])
         if args.command == "add":
             return _add(store, args.links)
@@ -293,8 +313,14 @@ def main(argv: list[str] | None = None) -> int:
     except BrowserError as err:
         print(f"The browser stopped working: {str(err).splitlines()[0]}\nRun `{config.COMMAND} check` to test it.",
               file=sys.stderr)
+    except NewerFile as err:
+        print(err, file=sys.stderr)
     except sqlite3.Error as err:
-        print(f"Could not use {config.home() / 'applybot.db'}: {err}", file=sys.stderr)
+        file = config.home() / "applybot.db"
+        print(f"Could not use {file}: {err}", file=sys.stderr)
+        if "malformed" in str(err) or "not a database" in str(err):
+            print(f"The file is damaged. If there is a {file.name}.1 next to it, that is a copy from an earlier day: move the "
+                  f"damaged file away and rename the copy to {file.name}.", file=sys.stderr)
     except OSError as err:
         print(f"Could not finish: {err}", file=sys.stderr)
     except (KeyboardInterrupt, EOFError):

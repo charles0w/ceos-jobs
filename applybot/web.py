@@ -19,8 +19,8 @@ from werkzeug.exceptions import HTTPException, InternalServerError
 from . import finder, links
 from .answers import accept, missing, norm
 from .config import Config
-from .store import STATUS, Store, file_hash, plan_hash
-from .worker import MAYBE_SENT, midnight, refresh_waiting
+from .plan import MAYBE_SENT, refresh_waiting
+from .store import STATUS, Store, file_hash, midnight
 
 EDITABLE = ("ready", "questions")
 # Button: (label, where it leads, from where). Nothing here can interrupt a job that is being sent.
@@ -331,18 +331,18 @@ def create(cfg: Config, store: Store) -> Flask:
                                              "or fix profile.yaml, restart applybot and read the form again.", keep_typing=True)
                 change["resume_hash"] = resume_hash
                 if resume_hash == item["resume_hash"]:
-                    to, change = "approved", dict(change, note=MAYBE_SENT if MAYBE_SENT in item["note"] else "",
-                                                  approved_hash=plan_hash(answers, resume_hash))
+                    to = "approved"
             try:
-                moved = store.move(job_id, to, only_from=EDITABLE, as_of=item["updated_at"], **change)
+                moved = store.approve(item, answers, resume_hash, MAYBE_SENT if MAYBE_SENT in item["note"] else "") \
+                    if to == "approved" else store.move(job_id, to, only_from=EDITABLE, as_of=item["updated_at"], **change)
             except sqlite3.OperationalError:
                 return show(job_id, 503, "Nothing was saved, because another program is using applybot's file. "
                                          "Try again in a moment.", keep_typing=True)
             if not moved:
                 return show(job_id, 409, CHANGED, keep_typing=True)
             try:
-                remember(item, answers)
-                refresh_waiting(cfg, store)
+                if remember(item, answers):
+                    refresh_waiting(cfg, store)
             except sqlite3.OperationalError:  # this application is safe, so say that and carry on
                 messages.append("Another program is using applybot's file, so what you asked to remember "
                                 "could not be used for other applications. Save it again on one of them.")
@@ -356,15 +356,19 @@ def create(cfg: Config, store: Store) -> Flask:
                             if left else "Saved, not sent. Approve it when you are ready.")
             return redirect(url_for("job", job_id=job_id))
 
-    def remember(item: dict, answers: list[dict]) -> None:
-        allowed_keys = memorable(answers)
+    def remember(item: dict, answers: list[dict]) -> bool:
+        """Returns whether anything was saved or forgotten, so that other applications need another look."""
+        allowed_keys, changed = memorable(answers), False
         for i, a in enumerate(answers):
             company, everyone = f"{item['company'].lower()}|{norm(a['label'])}", f"*|{norm(a['label'])}"
             choice = request.form.get(f"r{i}", "")
             if choice == "forget":
                 store.forget(company, everyone)
+                changed = True
             elif choice in ("company", "all") and a["value"] and a["key"] in allowed_keys:
                 store.save_answer(company if choice == "company" else everyone, a["value"])
+                changed = True
+        return changed
 
     @app.post("/job/<int:job_id>/move")
     def move(job_id: int):
@@ -379,7 +383,7 @@ def create(cfg: Config, store: Store) -> Flask:
                 # It counts toward the daily limit only when it may have gone out through applybot.
                 change = dict(note=f"{SAID_SO} {note}".strip(), submitted_at=time.time() if by_hand else None)
             else:
-                change = dict(note=note, submitted_at=None, approved_hash=None)
+                change = dict(note=note, submitted_at=None)
             if do not in buttons(item) or changed_since_shown(item) \
                     or not store.move(job_id, to, only_from=MOVES[do][2], as_of=item["updated_at"], **change):
                 messages.append(f"Nothing was changed. This application is now: {STATUS[find(job_id)['status']]}.")

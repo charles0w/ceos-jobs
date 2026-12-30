@@ -8,9 +8,10 @@ from datetime import datetime
 
 import pytest
 
-from applybot import worker
+from conftest import force
+from applybot import store as storing
 from applybot.links import Link
-from applybot.store import Store
+from applybot.store import Permit, Store
 
 # The schema of the first public version. Never edit this copy: it stands for files people already have.
 FIRST_SCHEMA = """
@@ -86,14 +87,42 @@ def test_same_job_from_many_threads_is_added_once(store):
     assert len(got) == 12 and len([g for g in got if g]) == 1
 
 
+def approved(store, answers=(), key="k"):
+    job_id = put(store, key)
+    store.move(job_id, "ready")
+    assert store.approve(store.get(job_id), list(answers), "resume")
+    return job_id
+
+
 def test_only_one_of_many_writers_passes_the_gate(store):
-    job_id = put(store)
-    store.move(job_id, "approved")
-    won = []
-    threads = [threading.Thread(target=lambda: won.append(store.move(job_id, "submitting", only_from=("approved",))))
-               for _ in range(12)]
+    job, won = store.get(approved(store)), []
+    threads = [threading.Thread(target=lambda: won.append(store.claim(job, "resume"))) for _ in range(12)]
     [t.start() for t in threads], [t.join() for t in threads]
-    assert won.count(True) == 1
+    assert len([p for p in won if p]) == 1
+
+
+def test_the_only_way_to_submitting_is_an_approval_that_holds(store):
+    a = [dict(key="q#0", kind="text", options=[], value="yes")]
+    first, second = approved(store, a), approved(store, a, "other")
+    for to in ("approved", "submitting", "banana"):
+        with pytest.raises(ValueError):
+            store.move(first, to)
+    with pytest.raises(ValueError):
+        store.move(first, "ready", approved_hash=store.get(second)["approved_hash"])
+    with pytest.raises(TypeError):
+        Permit(first, None)
+    assert not store.claim(store.get(first), "another resume")
+    force(store, first, "approved", approved_hash=store.get(second)["approved_hash"])  # approved for another posting
+    assert not store.claim(store.get(first), "resume")
+    force(store, second, "approved", answers=[dict(a[0], value="no")])
+    assert not store.claim(store.get(second), "resume")
+
+
+def test_a_permit_works_once(store):
+    permit = store.claim(store.get(approved(store)), "resume")
+    permit.spend()
+    with pytest.raises(RuntimeError):
+        permit.spend()
 
 
 def test_a_change_based_on_an_old_copy_is_refused(store):
@@ -128,7 +157,7 @@ def test_the_worker_waits_as_long_as_it_takes(store, monkeypatch, capsys):
     from applybot import finder
     monkeypatch.setattr("applybot.store.TRY", 0.05)
     job_id = put(store)
-    store.move(job_id, "submitting")
+    force(store, job_id, "submitting")
     other = sqlite3.connect(store.path, check_same_thread=False, isolation_level=None)
     other.execute("BEGIN IMMEDIATE")
     threading.Timer(1, lambda: other.execute("COMMIT")).start()
@@ -167,16 +196,18 @@ def test_other_trouble_is_not_waited_for(store):
 def test_an_approval_given_while_the_old_one_was_being_filled_in_is_not_used(store):
     """The worker fills in the answers it was handed. If you stop, correct and approve again meanwhile,
     what stands in the browser window is not what you approved."""
-    job_id = put(store)
-    store.move(job_id, "approved", answers=[{"value": "old"}], approved_hash="a")
+    q = dict(key="q#0", kind="text", options=[])
+    job_id = approved(store, [dict(q, value="old")])
     handed_out = store.next("approved")
-    store.move(job_id, "ready", as_of=store.get(job_id)["updated_at"], approved_hash=None)
-    store.move(job_id, "approved", as_of=store.get(job_id)["updated_at"], answers=[{"value": "new"}], approved_hash="b")
-    for to in ("submitting", "yours", "failed", "new"):
+    store.move(job_id, "ready", as_of=handed_out["updated_at"])
+    assert store.get(job_id)["approved_hash"] is None
+    store.approve(store.get(job_id), [dict(q, value="new")], "resume")
+    assert not store.claim(handed_out, "resume")
+    for to in ("yours", "failed", "new"):
         assert not store.move(job_id, to, only_from=("approved",), as_of=handed_out["updated_at"])
     corrected = store.next("approved")
-    assert corrected["answers"] == [{"value": "new"}]
-    assert store.move(job_id, "submitting", only_from=("approved",), as_of=corrected["updated_at"])
+    assert corrected["answers"][0]["value"] == "new"
+    assert store.claim(corrected, "resume")
     assert store.move(job_id, "submitted")
 
 
@@ -213,8 +244,8 @@ def test_daily_limits_reset_at_your_midnight_also_when_clocks_change(store, monk
                 @classmethod
                 def now(cls, tz=None):
                     return datetime.fromtimestamp(moment)
-            monkeypatch.setattr(worker, "datetime", Clock)
-            return worker.midnight()
+            monkeypatch.setattr(storing, "datetime", Clock)
+            return storing.midnight()
         for n, moment in enumerate((start - 1, start, start + hours * 3600 - 1, start + hours * 3600)):
             store.move(put(store, f"k{n}"), "submitted", submitted_at=moment)
         assert at(start + hours * 3600 - 1) == start and at(start - 1) < start
