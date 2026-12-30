@@ -59,9 +59,12 @@ CREATE TABLE IF NOT EXISTS boards (
 CREATE TABLE IF NOT EXISTS feed_refused (key TEXT PRIMARY KEY);
 """, """
 ALTER TABLE jobs ADD COLUMN posting TEXT NOT NULL DEFAULT '';
+""", """
+ALTER TABLE jobs ADD COLUMN site_failed INTEGER NOT NULL DEFAULT 0;
 """)
 # What the review page says about a job on any other site than those applybot fills in.
 BY_HAND = "This site is not supported yet. Open it and apply by hand."
+MAYBE_SENT = "This may already have been sent. Check your email before you apply again."
 SENT = ("approved", "submitting", "submitted", "check")  # counts as applied, to a company that limits how often you may
 LONG = 80  # characters that make an answer worth offering again
 COPIES = 3  # how many earlier copies of the file are kept, at most one a day
@@ -107,6 +110,11 @@ def holds(job: dict, resume_hash: str) -> bool:
     """Whether your approval still covers this job as it is now."""
     return job["status"] == "approved" and bool(job["approved_hash"]) \
         and plan_hash(job["answers"], resume_hash, job["key"]) == job["approved_hash"]
+
+
+def still(job: dict, note: str) -> str:
+    """A job that may already have gone out keeps saying so, whatever happens to it next."""
+    return f"{note} {MAYBE_SENT}" if MAYBE_SENT in job["note"] else note
 
 
 class NewerFile(Exception):
@@ -263,8 +271,9 @@ class Store:
         while the worker fills in a form, you may stop it, correct an answer and approve again."""
         if to not in FROM or "approved_hash" in fields or not set(only_from or ()) <= set(FROM[to]):
             raise ValueError(f"a job can't be moved to {to!r} like this (from {only_from})")
-        # An approval ends when the job goes anywhere else.
-        return self._update(job_id, only_from or FROM[to], as_of, {**fields, "status": to, "approved_hash": None})
+        # An approval ends when the job goes anywhere else, and so does the blame for a failure.
+        return self._update(job_id, only_from or FROM[to], as_of,
+                            {"site_failed": False, **fields, "status": to, "approved_hash": None})
 
     def approve(self, job: dict, answers: list[dict], resume_hash: str, note: str = "") -> bool:
         """You approved exactly these answers and this résumé, for this posting. Only the review page calls this."""
@@ -301,14 +310,13 @@ class Store:
                               f"SELECT COUNT(*) FROM jobs WHERE {column} >= ?", (since,)).fetchone()[0]
 
     def failing_sites(self) -> list[str]:
-        """Sites where 4 of the last 5 forms could not be read or sent. A closed posting is no sign of trouble, and
-        neither is something that lies with you: a file that is missing, or no connection."""
+        """Sites where 4 of the last 5 forms could not be read or sent. `site_failed` tells their failures from a closed
+        posting and from what lies with you, such as a missing file or no connection."""
         with self.db() as db:
             return [r[0] for r in db.execute(
                 "SELECT ats FROM (SELECT ats, status, ROW_NUMBER() OVER (PARTITION BY ats ORDER BY updated_at DESC) n FROM jobs"
                 " WHERE status IN ('questions','ready','yours','submitted','check','failed') AND source != 'past'"
-                " AND NOT (status = 'failed' AND (note LIKE '%posting is closed%' OR note LIKE '%took this posting down%'"
-                " OR note LIKE '%could not be re%' OR note LIKE '%is having trouble%' OR note LIKE '%résumé%' OR note LIKE '%browser window was closed%')))"
+                " AND (status != 'failed' OR site_failed))"
                 " WHERE n <= 5 GROUP BY ats HAVING SUM(status IN ('check','failed')) >= 4")]
 
     def applied_to(self, company: str, except_id: int, statuses: tuple[str, ...] = SENT) -> list[dict]:

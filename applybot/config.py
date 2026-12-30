@@ -11,8 +11,10 @@ from pathlib import Path
 import yaml
 
 from . import links
+from .filters import DEGREE_NAMES, FIELDS, category_name, degree_name
 
 TEMPLATES = Path(__file__).parent / "templates"
+USUAL = yaml.safe_load((TEMPLATES / "settings.yaml").read_text(encoding="utf-8"))
 FILES = ("profile.yaml", "answers.yaml", "settings.yaml")
 BOARDS = ("greenhouse", "ashby", "lever")
 YES_NO = {"work": ("us_authorized", "us_citizen", "permanent_resident", "us_person", "needs_sponsorship",
@@ -22,8 +24,7 @@ RESUME_TYPES = (".pdf", ".doc", ".docx", ".txt", ".rtf")
 # Codes a terminal adds for keys like the arrows, and half characters. You can't see them, but a form would get them.
 STRAY = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 # What the shared feed uses. Anything else would silently find nothing.
-FEED = {"categories": ("Software", "AI/ML/Data", "Quant", "Hardware", "Product"),
-        "degree": ("Associate's", "Bachelor's", "Master's", "PhD", "MBA")}
+FEED = {"categories": tuple(FIELDS), "degree": DEGREE_NAMES}
 TERM = re.compile(r"(spring|summer|fall|autumn|winter)\s+(20\d\d)", re.I)
 # How the person started us, so the commands we suggest work when pasted.
 COMMAND = "uv run applybot" if os.environ.get("UV_RUN_RECURSION_DEPTH") else "applybot"
@@ -142,11 +143,10 @@ def _read(path: Path):
 def load() -> Config:
     root = home()
     profile, answers, settings = (_read(root / name) for name in FILES)
-    defaults = yaml.safe_load((TEMPLATES / "settings.yaml").read_text(encoding="utf-8"))
     wrong: list[str] = []
     for name, data in zip(FILES, (profile, answers, settings), strict=True):
         _typing(name, data, wrong)
-    cfg = Config(root, _profile(profile, wrong), _answers(answers, wrong), _settings(settings, defaults, wrong))
+    cfg = Config(root, _profile(profile, wrong), _answers(answers, wrong), _settings(settings, wrong))
     if wrong:
         raise ConfigError(listed(wrong))
     return cfg
@@ -264,13 +264,13 @@ def _answers(data, wrong: list[str]) -> list[dict]:
     return out
 
 
-def _settings(data, defaults: dict, wrong: list[str]) -> dict:
+def _settings(data, wrong: list[str]) -> dict:
     """Check each setting against the kind of value the template has for it."""
     if data is not None and not isinstance(data, dict):
         wrong.append("settings.yaml: expected lines like `term: Summer 2027`")
         data = {}
-    out = {**defaults, **(data or {})}
-    for key, usual in defaults.items():
+    out = {**USUAL, **(data or {})}
+    for key, usual in USUAL.items():
         value = out[key]
         if key == "watch":
             out[key] = _watch(value, wrong)
@@ -299,17 +299,11 @@ def _settings(data, defaults: dict, wrong: list[str]) -> dict:
             wrong.append(f"settings.yaml, already_applied: {err}")
     out["browser_path"] = os.path.expanduser(str(out["browser_path"]))
     out["browser_channel"] = str(out["browser_channel"]).strip().lower()
-    out["categories"] = [_feed_word("categories", c) for c in out["categories"]]
-    out["degree"] = _feed_word("degree", out["degree"])
+    out["categories"] = [category_name(c.strip()) for text in out["categories"] for c in str(text).split(",") if c.strip()]
+    out["degree"] = degree_name(str(out["degree"]))
     if m := TERM.fullmatch(str(out["term"]).strip()):  # "autumn 2027" is "Fall 2027" in the feed
         out["term"] = f"{m[1].title().replace('Autumn', 'Fall')} {m[2]}"
     return out
-
-
-def _feed_word(key: str, typed) -> str:
-    """The feed's spelling of what you typed: "bachelors" is "Bachelor's"."""
-    plain = lambda text: re.sub(r"[^a-z]|s$", "", str(text).lower())
-    return next((usual for usual in FEED[key] if plain(usual) == plain(typed)), typed)
 
 
 def _number(key: str, value, wrong: list[str]):
@@ -378,8 +372,7 @@ def problems(cfg: Config) -> list[str]:
 def notes(cfg: Config) -> list[str]:
     """Things that work but may surprise you."""
     template = yaml.safe_load((TEMPLATES / "profile.yaml").read_text(encoding="utf-8"))
-    known = yaml.safe_load((TEMPLATES / "settings.yaml").read_text(encoding="utf-8"))
-    out = [*_unknown("profile.yaml: ", cfg.profile, template), *_unknown("settings.yaml: ", cfg.settings, known)]
+    out = [*_unknown("profile.yaml: ", cfg.profile, template), *_unknown("settings.yaml: ", cfg.settings, USUAL)]
     for name, section in template.items():
         if isinstance(section, dict):
             out += _unknown(f"profile.yaml: {name}.", cfg.profile.get(name) or {}, section)
@@ -388,7 +381,7 @@ def notes(cfg: Config) -> list[str]:
             if value not in usual:
                 out.append(f"settings.yaml: the job feed has no {key} {value!r}. It uses {', '.join(usual)}")
     if not cfg.settings["categories"]:
-        out.append(f"settings.yaml: categories is empty, so no job in the feed fits. It uses {', '.join(FEED['categories'])}")
+        out.append(f"settings.yaml: categories is empty, so no job fits. Use some of {', '.join(FEED['categories'])}")
     if not TERM.fullmatch(cfg.settings["term"]):
         out.append(f"settings.yaml: the job feed has no term {cfg.settings['term']!r}. Write it like Summer 2027")
     out += _slips(cfg)
@@ -412,7 +405,6 @@ def _slips(cfg: Config) -> list[str]:
         ("education", "gpa_scale", r"\d{1,3}(\.\d+)?", "a number, like 4.0"),
         ("education", "graduation_year", r"20\d\d", "four digits, like 2028"),
         ("availability", "start_date", r"20\d\d-\d\d-\d\d", "a date like 2027-05-24"),
-        ("availability", "end_date", r"20\d\d-\d\d-\d\d", "a date like 2027-08-20"),
     ):
         value = here[name].get(key)
         if value not in (None, "", []) and not re.fullmatch(right, str(value).strip()):

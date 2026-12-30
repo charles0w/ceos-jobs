@@ -44,7 +44,6 @@ education:
 
 availability:
   start_date:       # first day you could start, e.g. 2027-05-24
-  end_date:
   relocate:         # true / false, anywhere in the US
   in_person:        # true if you can work from an office up to 5 days a week
 

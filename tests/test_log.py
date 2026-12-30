@@ -143,7 +143,7 @@ def test_nothing_about_you_or_the_employer_is_ever_in_the_log(secret, site, monk
     assert not (found := [x for x in text.splitlines() if NEVER.search(x)]), found
     assert store.meta("page_token") not in text and "Traceback" not in text and str(cfg.home.parent) not in text
     # And it does say what someone needs who has to find the mistake.
-    for kind in ("greenhouse", "FormError", "RuntimeError", "TimeoutError", "OperationalError", "HTTPError 429", "KeyError",
+    for kind in ("greenhouse", "Closed", "RuntimeError", "TimeoutError", "OperationalError", "HTTPError 429", "KeyError",
                  "PermissionError 13", "worker.py:", "review page", "search"):
         assert kind in text, (kind, text)
     assert NEVER.search(capsys.readouterr().out)  # the terminal is yours, and does say it

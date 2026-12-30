@@ -15,8 +15,8 @@ from . import finder, form, links, log, postings
 from .answers import as_list, files_to_add, missing
 from .config import Config, ConfigError, browser_options, wants_headless
 from .guard import Guard
-from .plan import resolve, same_question, still
-from .store import BY_HAND, STATUS, Store, bytes_hash, file_hash, holds, midnight
+from .plan import resolve, same_question
+from .store import BY_HAND, STATUS, Store, bytes_hash, file_hash, holds, midnight, still
 
 
 VIEW = {"width": 1100, "height": 900}
@@ -32,6 +32,10 @@ class Unreachable(Exception):
     """No answer from the site, or a "busy" one. That says nothing about the job, so it keeps its place."""
 
 
+class Closed(form.FormError):
+    """The employer took the posting down."""
+
+
 def notify(text: str) -> None:
     print(text)
     if sys.platform == "darwin":
@@ -40,12 +44,16 @@ def notify(text: str) -> None:
                        check=False, capture_output=True)
 
 
+def window_closed(err: Exception) -> bool:
+    return type(err).__name__ == "TargetClosedError"
+
+
 def why(err: Exception) -> str:
-    if isinstance(err, (form.FormError, ConfigError)):
+    if isinstance(err, (form.FormError, ConfigError, Unreachable)):
         return str(err)
     if isinstance(err, OSError) and err.filename:
         return f"{err.filename} could not be read ({err.strerror})."
-    if type(err).__name__ == "TargetClosedError":
+    if window_closed(err):
         return "The browser window was closed."
     return f"{type(err).__name__}: {(str(err).splitlines() or [''])[0]}"
 
@@ -134,7 +142,7 @@ class Worker:
         try:
             self.pw.request.new_context().dispose()
         except Exception as err:
-            if type(err).__name__ != "TargetClosedError":
+            if not window_closed(err):
                 return  # it is there, so leave the windows alone. You may be busy in one
             self.__exit__()
             self.reader = self.window = None
@@ -195,7 +203,7 @@ class Worker:
             if button.count() and button.first.is_visible():
                 break
             if form.CLOSED.search(page.locator("body").inner_text()):
-                raise form.FormError("this posting is closed")
+                raise Closed("this posting is closed")
             page.wait_for_timeout(200)
         else:
             raise form.FormError("no application form on the page (the posting may be closed)")
@@ -239,7 +247,7 @@ class Worker:
             status = self._put_off(job, err, "new")
         except Exception as err:
             log.trouble(f"job {job['id']}", err)
-            status = self._fail(job, why(err), "new")
+            status = self._fail(job, err, "new")
         finally:
             try:
                 page.context.close()
@@ -249,12 +257,12 @@ class Worker:
 
     def _posting(self, job: dict) -> str:
         """The posting's text, to read next to the questions. The form can be filled in without it."""
-        if finder._paused(self.store, job["ats"]):
+        if finder.paused(self.store, job["ats"]):
             return job["posting"]
         try:
             return postings.read(job) or job["posting"]
         except Exception as err:  # a site can send anything
-            finder._pause_if_busy(self.store, job["ats"], err)
+            finder.pause_if_busy(self.store, job["ats"], err)
             return job["posting"]
 
     def _put_off(self, job: dict, err: Exception, was: str) -> str:
@@ -263,12 +271,15 @@ class Worker:
         since, _ = self.later.get(job["id"], (now, 0))
         if self.guard or now - since > GIVE_UP:  # a rehearsal has no later
             self.later.pop(job["id"], None)
-            return self._fail(job, str(err), was)
+            return self._fail(job, err, was)
         self.later[job["id"]] = since, now + TRY_AGAIN
         return "later"
 
-    def _fail(self, job: dict, note: str, was: str) -> str:
-        self.store.move(job["id"], "failed", only_from=(was,), as_of=job["updated_at"], note=still(job, note))
+    def _fail(self, job: dict, err: Exception, was: str) -> str:
+        # Several failures that are not yours mean that the site has changed: see Store.failing_sites.
+        yours = window_closed(err) or isinstance(err, (Closed, Unreachable, ConfigError, OSError))
+        self.store.move(job["id"], "failed", only_from=(was,), as_of=job["updated_at"], note=still(job, why(err)),
+                        site_failed=not yours)
         return "failed"
 
     # -- step 2: submit exactly what was approved -----------------------------
@@ -284,7 +295,7 @@ class Worker:
                 or len({a["key"] for a in job["answers"]}) != len(job["answers"]):
             return self._again(job, "Your résumé or answers changed after you approved. Please review again.")
         file = dict(name=resume.name, mimeType=mimetypes.guess_type(resume.name)[0] or "application/octet-stream", buffer=data)
-        page, keep, pressed = self._submitting_page(), False, False
+        page, pressed = self._submitting_page(), False
         saves = form.Saves(page)
         try:
             self._open(page, job)
@@ -303,12 +314,10 @@ class Worker:
                     if keys - saves.attached == before:
                         break
                 if trouble := form.fill(page, [f for f in fields if f.key not in changed], job["answers"], file, saves):
-                    keep = True
                     return self._hand_over(job, page, "Not submitted: " + "; ".join(trouble) +
                                            ". Fix it and submit in the browser window, then mark it submitted here.")
                 before = keys - saves.attached
             else:
-                keep = True
                 return self._hand_over(job, page, "Not submitted: the questions keep changing. "
                                                   "Finish in the browser window, then mark it submitted here.")
             if keys | saves.attached != set(plan):
@@ -316,18 +325,15 @@ class Worker:
 
             files, assisted = files_to_add(job["answers"]), job["ats"] in links.ASSISTED
             if files or assisted:
-                keep = True
                 left = ", ".join([f"add the file ({files})"] * bool(files) + ["solve the CAPTCHA"] * assisted)
                 return self._hand_over(job, page, f"Filled in and waiting in the browser window. {left[0].upper() + left[1:]}, "
                                                   "press submit, then mark it submitted here.")
             if form.challenged(page):
-                keep = True
                 return self._hand_over(job, page, "A CAPTCHA appeared. Finish in the browser window.")
 
             try:
                 button = form.submit_button(page)
             except form.FormError as err:
-                keep = True
                 return self._hand_over(job, page, f"Not submitted: {err}. Finish in the browser window, "
                                                   "then mark it submitted here.")
             # Look once more: a page can still change boxes on its own, for example after reading the résumé.
@@ -336,7 +342,6 @@ class Worker:
             if {f.key for f in fields} | saves.attached != set(plan):
                 return self._again(job, "The form changed after you approved. Please review again.")
             if trouble := form.check(page, fields, job["answers"]):
-                keep = True
                 return self._hand_over(job, page, "Not submitted: " + "; ".join(trouble.values()) +
                                        ". Fix it and submit in the browser window, then mark it submitted here.")
             # The gate. Only an approved job can pass, and only once.
@@ -349,7 +354,6 @@ class Worker:
             if result == "submitted":
                 self.store.move(job["id"], "submitted", submitted_at=time.time(), note="")
                 return "submitted"
-            keep = True
             if result == "changed":
                 return self._hand_over(job, page, "Not submitted: the page changed an answer at the last moment. Check it "
                                                   "and submit in the browser window, then mark it submitted here.", pressed)
@@ -373,9 +377,9 @@ class Worker:
                                 note=f"Lost the page after pressing submit ({why(err)}) "
                                      "Check your email before trying again.")
                 return "check"
-            return self._fail(job, why(err), "approved")
+            return self._fail(job, err, "approved")
         finally:
-            if not keep:
+            if self.open_pages.get(job["id"]) is not page:
                 try:
                     page.close()
                 except Exception:

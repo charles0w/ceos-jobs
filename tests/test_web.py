@@ -843,13 +843,10 @@ def test_list_says_when_a_daily_limit_holds_things_up(cfg, web, put):
 
 def test_the_list_says_when_the_forms_of_a_site_stopped_working(web, put):
     broken = "not working"
-    for note in ("no questions found on the page", "expected one submit button, found 0", "no application form on the page (the posting may be closed)"):
-        put("failed", ats="ashby", note=note)
+    for _ in range(3):
+        put("failed", ats="ashby", site_failed=True)
     for _ in range(4):  # nobody's fault, or yours
-        put("failed", ats="ashby", note="this posting is closed")
-        put("failed", ats="ashby", note=finder.TAKEN_DOWN)
-        put("failed", ats="greenhouse", note="The site could not be reached.")
-        put("failed", ats="lever", note="no résumé in profile.yaml fits this job")
+        put("failed", ats="ashby")
         put("skipped", ats="ashby")
     assert broken not in web.text()
     put("check", ats="ashby")
@@ -858,6 +855,14 @@ def test_the_list_says_when_the_forms_of_a_site_stopped_working(web, put):
     assert broken in web.text()  # 4 of the last 5
     put("ready", ats="ashby")
     assert broken not in web.text()
+
+
+def test_an_open_page_asks_only_whether_its_job_changed(web, put, store, monkeypatch):
+    """It asks every 4 seconds. Looking up your earlier answers again each time took 0.1 s with 5,000 jobs."""
+    job_id = put("questions", [q("Why?", "textarea")])
+    monkeypatch.setattr(store, "earlier", None)
+    seen = f'id="live" data-seen="{store.get(job_id)["updated_at"]}"'
+    assert seen in web.text(f"/job/{job_id}?live=1") and web.get("/job/99?live=1").status_code == 404
 
 
 def test_the_list_shows_what_the_worker_has_to_say(cfg, store):

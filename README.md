@@ -178,18 +178,6 @@ To update, run `git pull` and `uv sync`. To uninstall, delete this folder and yo
 
 ## For developers
 
-| File | Role |
-|---|---|
-| `applybot/answers.py` | Question to answer, or to "ask me" |
-| `applybot/scan.js`, `form.py` | Read, fill, verify and submit a form |
-| `applybot/worker.py` | The approval gate and daily limits |
-| `applybot/rehearse.py` | The guard that catches the application during a rehearsal |
-| `applybot/finder.py`, `filters.py`, `names.py`, `links.py`, `net.py` | Feed, company boards, pasted links |
-| `applybot/postings.py` | The text of a posting, and its sentences about who can apply |
-| `applybot/web.py` | Review page, reachable from this computer only |
-| `applybot/config.py`, `ask.py`, `cli.py` | Settings, first-time questions, commands |
-| `applybot/log.py` | The log, which never holds personal details |
-
-[ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together, and [CONTRIBUTING.md](CONTRIBUTING.md) how to change them. `docs/jobs-dashboard/`, `db/`, `integration/` and `scripts/` hold [design notes](docs/jobs-dashboard/README.md) for a larger project of the author's. Applybot does not use them.
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) says what each file does and how the parts fit together, and [CONTRIBUTING.md](CONTRIBUTING.md) how to change them. `docs/jobs-dashboard/`, `db/`, `integration/` and the two `.ts` files in `scripts/` belong to [design notes](docs/jobs-dashboard/README.md) for a larger project of the author's. Applybot does not use them.
 
 [MIT license](LICENSE). Not affiliated with any site or company named here.

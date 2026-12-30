@@ -9,6 +9,8 @@ import pytest
 
 from conftest import instead_of_sleeping
 from applybot import cli, worker as working
+from applybot.config import ConfigError
+from applybot.form import FormError
 from applybot.plan import read_again_if_changed
 from applybot.store import STEPS, NewerFile, Store, file_hash
 
@@ -57,6 +59,20 @@ def test_a_result_that_could_not_be_written_down_is_asked_about(worker, store, a
         worker.step()
     monkeypatch.undo()
     assert worker.step() is None and store.get(job_id)["status"] == "check" and len(site.received) == 1
+
+
+@pytest.mark.parametrize("err, site_failed", [
+    (FormError("the site did not take My résumé.pdf"), True), (RuntimeError("no such element"), True),
+    (working.Closed("this posting is closed"), False), (ConfigError("no résumé in profile.yaml fits this job"), False),
+    (FileNotFoundError(2, "No such file", "resume.pdf"), False)])
+def test_only_what_the_site_did_counts_as_a_broken_site(worker, store, add, monkeypatch, err, site_failed):
+    def fails(page, job):
+        raise err
+    monkeypatch.setattr(working.Worker, "_open", staticmethod(fails))
+    for n in range(4):
+        add(f"greenhouse.html?{n}", "greenhouse")
+        assert worker.step() == "failed"
+    assert store.failing_sites() == (["greenhouse"] if site_failed else [])
 
 
 def run_until(worker, monkeypatch, steps):

@@ -21,8 +21,8 @@ from . import finder, links, log, postings
 from .answers import accept, files_to_add, missing, norm
 from .config import Config
 from .names import same_company
-from .plan import MAYBE_SENT, refresh_waiting
-from .store import BY_HAND, STATUS, Store, file_hash, midnight
+from .plan import refresh_waiting
+from .store import BY_HAND, MAYBE_SENT, STATUS, Store, file_hash, midnight
 
 EDITABLE = ("ready", "questions")
 # Button: (label, where it leads, from where). Nothing here can interrupt a job that is being sent.
@@ -344,6 +344,8 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
 
     @app.get("/job/<int:job_id>")
     def job(job_id: int):
+        if "live" in request.args:  # an open page asks every few seconds, and only whether its job changed
+            return f'<div id="live" data-seen="{find(job_id)["updated_at"]}"></div>'
         return show(job_id)
 
     # A refused save or link leaves its own address in the browser. Opening that again must lead somewhere.

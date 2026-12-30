@@ -30,7 +30,7 @@ PERSON = {
 def made_up(home: Path) -> config.Config:
     os.environ["APPLYBOT_HOME"] = str(home)
     config.init()
-    settings = {**finder.USUAL, "browser_channel": "", "browser_path": os.environ.get("APPLYBOT_TEST_BROWSER", "")}
+    settings = {"browser_channel": "", "browser_path": os.environ.get("APPLYBOT_TEST_BROWSER", "")}
     for name, data in (("profile", PERSON), ("settings", settings)):
         (home / f"{name}.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
     (home / "resume.pdf").write_bytes(b"%PDF-1.4 made up")

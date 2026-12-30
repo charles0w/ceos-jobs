@@ -15,10 +15,10 @@
 {# The one without Skip: that would close the window with the filled-in form, and Undo can't open it again. #}
 {% set by_hand = name == "Apply by hand" and job.url[:4]|lower == "http" %}
 <li id="job{{ job.id }}"><div class="about">
-  <a id="a{{ job.id }}" {% if by_hand %}href="{{ job.url }}" target="_blank" rel="noreferrer noopener"{% else %}href="{{ url_for('job', job_id=job.id) }}"{% endif %}><strong>{{ job.company }}</strong>, {{ job.title }}</a>
+  <a id="a{{ job.id }}" {% if by_hand %}href="{{ job.url }}" target="_blank" rel="noreferrer noopener"{% else %}href="/job/{{ job.id }}"{% endif %}><strong>{{ job.company }}</strong>, {{ job.title }}</a>
   <div class="dim">{% if name == "Needs your answers" %}<strong>{{ job.open }} to answer</strong> · {% elif name == "Being sent" %}{{ STATUS[job.status] }} · {% endif %}{{ [short(job.location) or "Location not listed", ago(job.posted_at)]|select|join(" · ") }}</div>
   {% if job.note and name != "Apply by hand" %}<div class="warn">{{ job.note }}</div>{% endif %}</div>
-  {% if name not in ("Check these", "Being sent", "Submitted") %}<form method="post" action="{{ url_for('move', job_id=job.id) }}">
+  {% if name not in ("Check these", "Being sent", "Submitted") %}<form method="post" action="/job/{{ job.id }}/move">
     <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="seen" value="{{ job.updated_at }}">
     {% for do, label in choices.items() %}
     <button id="{{ do }}{{ job.id }}" name="do" value="{{ do }}" aria-label="{{ label }}: {{ job.company }}, {{ job.title }}">{{ label }}</button>{% endfor %}</form>{% endif %}</li>

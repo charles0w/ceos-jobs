@@ -9,8 +9,8 @@ from conftest import approve, force
 from pages import BUTTON, NAME, RESUME, SEARCH, SINGLE, field, lookup
 from applybot import config, form
 from applybot.answers import missing
-from applybot.store import file_hash, plan_hash
-from applybot.plan import MAYBE_SENT, refresh_waiting
+from applybot.store import MAYBE_SENT, file_hash, plan_hash
+from applybot.plan import refresh_waiting
 from applybot.worker import Worker
 
 # -- reading -------------------------------------------------------------------
