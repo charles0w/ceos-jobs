@@ -27,8 +27,13 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
+      - run: uv run ruff check
       - run: uv run playwright install --with-deps chromium
       - run: uv run pytest -n 2
+      # People use the Chrome they have, with its sandbox on. Each of these systems comes with one.
+      - run: uv run pytest -s tests/test_cli.py -k installed_browser_really_starts
+        env:
+          APPLYBOT_TEST_CHANNEL: chrome
       # The built package must bring its templates and scan.js along.
       - run: uv build --wheel
       - name: Install the built package and use it

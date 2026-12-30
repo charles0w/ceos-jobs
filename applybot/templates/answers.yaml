@@ -3,8 +3,24 @@
 # `company` (optional) limits an entry to one company. {company} is filled in for you.
 # When a question has choices, write the answer exactly as one of them, or you will be asked.
 #
-# - match: "relatives? (who are )?employed"
-#   answer: "No"
 # - match: "^why .*(company|us|here)"
 #   company: "Stripe"
 #   answer: "..."
+#
+# The three below cover questions that many forms ask in different words. Remove the "# " in front of an entry to
+# use it. They go to employers as your own statements, so change each answer until it is true for you, and leave an
+# entry out when the true answer depends on the company.
+#
+# What pay you expect.
+# - match: '^(?!does |do ).*((salary|compensation|\bpay|hourly rate)( \w+)? (expectation|requirement)|(desired|target|expected|targeting)( \w+){0,2} (salary|compensation|pay|hourly rate)|salary are you targeting)'
+#   answer: "The rate in the posting works for me."
+#
+# Whether you are related to, or know, someone who works there. Put an entry with `company` above it for each
+# company where you do.
+# - match: '^((are|do) you (currently )?(a relative of|related to|acquainted with|have any relatives|know any).*(employee|employed|works? (for|at))|related employee)'
+#   answer: "No"
+#
+# Whether a non-compete or another agreement keeps you from working there. Questions that also ask about
+# confidentiality or employment agreements are left to you.
+# - match: '^(?!.*(confidential|disclos|employment agreement))(are|do) you .*(non.{0,2}compet|contractual (restriction|obligation)|contract that could restrict|restrictive covenant)'
+#   answer: "No"

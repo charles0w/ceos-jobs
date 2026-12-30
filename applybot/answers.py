@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date
+from datetime import date, datetime
 
 NON_US = re.compile(
     r"\b(uk|united kingdom|(?<!new )england|scotland|wales|britain|british|canad\w*|eu|europe\w*|emea|apac|latam|asia\w*|africa\w*|"
@@ -54,6 +54,7 @@ DECLINE = re.compile(r"^(i )?(decline|prefer not|choose not|do not (wish|want|ca
                      r"( to)?( (answer|say|disclose|state|specify|respond|provide|share|self identify|identify))?\b")
 SKIP = re.compile(r"^(n/?a|not applicable|none|other|unknown|unsure|not sure|i('m| am) not sure|maybe.*|i don'?t know|"
                   r"other please (explain|specify)|my status .* is unknown)$")
+LONGEST = 2000  # characters in a question or a choice that the rules look at. Longer ones can take them minutes
 YES_NO = re.compile(r"\b(are|is|do|does|did|will|would|have|has|can|could|were) (you|your|there)\b")
 PRESENT = re.compile(r"\b(are|do|will|would|can) (you|there)\b|\bdoes your work authori[sz]ation require")  # "have you ever" and "did you" ask about the past
 OPEN_QUESTION = re.compile(r"^(please )?(which|what|when|where|why|how|describe|explain|list|specify|select|provide|is there)\b")
@@ -169,7 +170,7 @@ class Answer:
     required: bool
     options: list[str]
     value: str | list[str] | None  # None means nobody has answered it
-    source: str                    # profile | answers.yaml | saved | you | cleared (by you) | blank
+    source: str                    # profile | answers.yaml | saved | you (with no value: see tried) | cleared (by you) | blank
     also: list[str] = field(default_factory=list)    # other spellings, for a search box that may not know the first
     tried: str = ""                                  # an answer of yours that the form would not take
     offers: list[str] = field(default_factory=list)  # what its search box offered instead
@@ -464,6 +465,8 @@ class Resolver:
 
     # -- built-in knowledge ---------------------------------------------------
     def _known(self, f: Field):
+        if max(map(len, [f.label, *f.options])) > LONGEST:
+            return None
         q = norm(f.label)
         if self._is_eligibility(q):
             return self._eligibility(f)
@@ -486,7 +489,7 @@ class Resolver:
 
     def _age(self, q: str, f: Field):
         if not re.search(r"\b(18|eighteen)\+? (years|or (older|over|above))|(at least|age of|over|turned) (18|eighteen)\b|\b18\+", q) \
-                or re.search(r"experience|month|hours", q):
+                or re.search(r"experience|month|hours|work permit", q):
             return False, None
         over = yes_no(self.p["work"].get("over_18"))
         ask = main_question(f.label) or ""
@@ -1113,12 +1116,28 @@ def drop_job_dates(answers: list[Answer]) -> None:
                 a.value, a.source = None, "blank"
 
 
+def as_date(text: str) -> date | None:
+    """A full calendar date, or None. "May 2028" is not one, and we never make up the day."""
+    for style in ("%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(str(text).strip(), style).date()
+        except ValueError:
+            pass
+    return None
+
+
 def is_number(value) -> bool:
     return re.fullmatch(r"-?\d+(\.\d+)?", str(value).strip()) is not None
 
 
 def missing(answers: list[dict]) -> list[dict]:
-    return [a for a in answers if a["required"] and a["value"] in (None, "", [])]
+    """The questions you must answer before you can approve."""
+    return [a for a in answers if a["required"] and a["kind"] != "file" and a["value"] in (None, "", [])]
+
+
+def files_to_add(answers: list[dict]) -> str:
+    """Files the form insists on, other than the résumé. You add them yourself, in the browser window."""
+    return ", ".join(a["label"] for a in answers if a["required"] and a["kind"] == "file" and not a["value"])
 
 
 def accept(answer: dict, value) -> str | list[str] | None:

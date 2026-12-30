@@ -12,8 +12,8 @@
   {% if grouped %}</legend>{% elif editable and a.kind != "file" %}</label>{% else %}</div>{% endif %}
   {% if a.help %}<p class="help" id="h{{ i }}">{{ a.help }}</p>{% endif %}
   {% if a.kind == "file" %}
-    <div>{{ resume if a.value else "Nothing will be attached" }}</div>
-    {% if i in need %}<p class="warn">Applybot cannot attach this file. Open the posting, apply there, then press "I applied myself" below.</p>{% endif %}
+    <div{% if a.required and not a.value %} class="warn"{% endif %}>{{ resume if a.value else "Nothing will be attached" if not a.required else
+      "You add this file yourself, in the browser window that opens when you approve" if editable else "You add this file yourself" }}</div>
   {% elif not editable %}<div class="answer">{{ (a.value|join(", ") if a.kind == "checkboxes" and a.value else "Ticked" if a.kind == "checkbox" and a.value else a.value) or "Left blank" }}</div>
   {% else %}
     {% if a.kind == "checkboxes" %}
@@ -26,12 +26,16 @@
     {% elif a.kind == "textarea" %}<textarea id="a{{ i }}" name="a{{ i }}" rows="6" {% if most %}aria-describedby="m{{ i }}"{% endif %}>
 {{ a.value or "" }}</textarea>
     {% else %}<input type="{{ input_type(a) }}" id="a{{ i }}" name="a{{ i }}" value="{{ a.value or '' }}" {% if most %}aria-describedby="m{{ i }}"{% endif %} {% if a.offers %}list="l{{ i }}"{% endif %}>{% endif %}
+    {% if a.kind == "textarea" and earlier and not a.value %}<details class="earlier"><summary>Your earlier answers ({{ earlier|length }})</summary>
+      {% for e in earlier %}<div class="q"><div class="t">{{ e.company }}: {{ e.question }}</div>
+        {% if e.names %}<p class="warn">This text names {{ e.names }}. Change that before you use it here.</p>{% endif %}
+        <div class="answer">{{ e.text }}</div><button type="button" class="use" data-box="a{{ i }}">Put this in the box</button></div>{% endfor %}</details>{% endif %}
     {% if a.offers %}<datalist id="l{{ i }}">{% for o in a.offers %}<option value="{{ o }}"></option>{% endfor %}</datalist>{% endif %}
     {% if a.tried and not a.value %}<p class="warn">The site does not take "{{ a.tried }}".{% if a.offers %} It offers: {{ a.offers|join("; ") }}{% endif %}</p>
     {% elif a.kind == "combobox" and not a.options and not a.value %}<p class="dim">The site looks this up in its own list, so write it the way a list would.</p>{% endif %}
     <div class="foot dim">
       {% if most %}<span class="limit" id="m{{ i }}" data-most="{{ most[0] }}" data-unit="{{ most[1] }}">Limit: {{ most[0] }} {{ most[1] }}</span>{% endif %}
-      <span>{{ {"profile": "From your profile", "answers.yaml": "From your answers file", "saved": "You saved this earlier", "you": "You typed this"}.get(a.source, "Not answered") }}</span>
+      <span>{{ {"profile": "From your profile", "answers.yaml": "From your answers file", "saved": "You saved this earlier", "you": "You typed this"}.get(a.value and a.source, "Not answered") }}</span>
       {% if (a.key in memorable and a.source != "profile") or a.source == "saved" %}<select name="r{{ i }}" aria-label="Remember this answer: {{ a.label }}">
         {% for value, text in (("", "Use for this job only"), ("company", "Remember for " + job.company), ("all", "Remember for every company"), ("forget", "Forget the saved answer")) %}
         {% if not value or (a.source == "saved" if value == "forget" else a.key in memorable) %}<option value="{{ value }}" {{ "selected" if value == choices.get(i, "") }}>{{ text }}</option>{% endif %}
@@ -52,10 +56,20 @@
 {% if lost %}<section id="lost"><h2 class="warn">Not saved. Copy what you still need:</h2>
   {% for label, text in lost %}<div class="q"><div class="t">{{ label }}</div><div class="answer">{{ text }}</div></div>{% endfor %}</section>
 <div class="note warn" id="moved" role="alert" hidden>This application changed again. Copy what you need from here, then <a href="{{ url_for('job', job_id=job.id) }}">open it</a>.</div>{% endif %}
+{% if job.unused and editable %}<section><h2 class="warn">The form changed, and has no place for this text of yours. Copy what you still need:</h2>
+  {% for a in job.unused %}<div class="q"><div class="t">{{ a.label }}</div><div class="answer">{{ a.value }}</div></div>{% endfor %}</section>{% endif %}
 {% if alike and editable %}<div class="note warn">{{ alike }}</div>{% endif %}
 {% if job.note %}<div class="note warn">{{ job.note }}</div>{% endif %}
-{% if previous %}<div class="note">You already applied to {{ job.company }}:
-  {% for p in previous %}{{ p.title }}{{ "; " if not loop.last }}{% endfor %}. Some companies limit how many roles you can apply to.</div>{% endif %}
+{% if previous %}<div class="note">You already applied to {{ job.company }} or approved a role there:
+  {% for p in previous %}{{ p.title }} ({{ STATUS[p.status]|lower }}){{ "; " if not loop.last }}{% endfor %}. Some companies limit how many roles you can apply to.</div>{% endif %}
+{% if waiting and editable %}<div class="note">{{ "One more role" if waiting|length == 1 else waiting|length ~ " more roles" }} at {{ job.company }} in your list:
+  {% for p in waiting[:8] %}<a href="{{ url_for('job', job_id=p.id) }}">{{ p.title }}</a> ({{ STATUS[p.status]|lower }}){{ "; " if not loop.last }}{% endfor %}{% if waiting|length > 8 %}; and {{ waiting|length - 8 }} more{% endif %}.</div>{% endif %}
+
+{% if job.posting %}<section>{% if editable or not job.answers %}<h2>The posting says</h2>
+  <p class="dim">{{ "Up to six sentences applybot picked out. It can miss some or pick a wrong one, so read the whole posting." if quotes else
+    "Applybot found no sentence about who can apply. It can miss them, so read the whole posting." }}</p>
+  {% if quotes %}<ul>{% for topic, sentence in quotes %}<li><span class="dim">{{ topic }}:</span> {{ sentence }}</li>{% endfor %}</ul>{% endif %}{% endif %}
+  <details class="earlier"><summary>The whole posting</summary><div class="whole" tabindex="0">{% for line in job.posting.splitlines() %}<p>{{ line }}</p>{% endfor %}</div></details></section>{% endif %}
 
 {% if questions %}
 {% if lost and not editable %}<h2>What is saved</h2>{% endif %}
@@ -69,11 +83,11 @@
   {% if editable %}
   <div class="bar">
     {% set what = "these answers and " + resume if attaches else "these answers" %}
-    <div class="dim">{% if alike %}Applybot will not send this one.{% elif assisted %}Approve opens the form in a browser window with {{ what }} filled in. You press submit there.
+    <div class="dim">{% if alike %}Applybot will not send this one.{% elif assisted or files %}Approve opens the form in a browser window with {{ what }} filled in. You {{ "add " ~ files ~ " and " if files }}press submit there.
       {% else %}Approve sends {{ what }} to {{ job.company }}. This cannot be undone.{% endif %}</div>
     {# Pressing Enter in a text box uses the first button, so that must never be Approve. #}
     <div class="buttons"><button name="do" value="save">Save, do not send</button>
-    {% if not alike %}<button class="go" name="do" value="approve">{{ "Approve and open the form" if assisted else "Approve and send" }}</button>{% endif %}</div>
+    {% if not alike %}<button class="go" name="do" value="approve">{{ "Approve and open the form" if assisted or files else "Approve and send" }}</button>{% endif %}</div>
   </div>
   {% endif %}
 </form>
@@ -118,6 +132,12 @@
   }
   if (form || $("lost")) addEventListener("beforeunload", e => { if (typed && !sent) e.preventDefault(); });
   addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+
+  document.querySelectorAll(".use").forEach(button => button.addEventListener("click", () => {
+    const box = $(button.dataset.box), text = button.parentElement.querySelector(".answer").textContent;
+    box.value = box.value.trim() ? box.value + "\n\n" + text : text;  // what you typed there meanwhile stays
+    box.dispatchEvent(new Event("input", { bubbles: true })); box.focus();
+  }));
 
   document.querySelectorAll(".limit").forEach(note => {
     const box = $("a" + note.id.slice(1)), most = +note.dataset.most, unit = note.dataset.unit;

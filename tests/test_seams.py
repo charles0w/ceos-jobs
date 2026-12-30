@@ -2,11 +2,14 @@
 import json
 
 import pytest
-from test_apply import client  # noqa: F401
-from test_real_forms import BUTTON, HEAD, NAME, RESUME, SINGLE, approve, field, lookup, try_form, worker  # noqa: F401
 
+from conftest import approve, force
+from pages import BUTTON, HEAD, NAME, RESUME, SINGLE, field, lookup
 from applybot import form
-from applybot.worker import MAYBE_SENT, Worker, read_again_if_changed, refresh_waiting
+from applybot.answers import norm
+from applybot.plan import read_again_if_changed, refresh_waiting, without_question
+from applybot.store import MAYBE_SENT
+from applybot.worker import Worker
 
 nothing = lambda job: None
 LINKEDIN = field("LinkedIn", '<input id="linked">')
@@ -17,7 +20,7 @@ def answers(job, label):
 
 
 def read_again(store, worker, job):
-    store.move(job["id"], "new", approved_hash=None)
+    store.move(job["id"], "new")
     worker.prepare(store.get(job["id"]))
     return store.get(job["id"])
 
@@ -95,7 +98,7 @@ def test_a_failed_search_is_not_filled_in_again_by_saving_elsewhere(try_form, cf
     try_form(NAME + RESUME + lookup("Discipline*", "Biology") + BUTTON, step=nothing)
     job = try_form.prepared
     assert job["status"] == "questions" and answers(job, "Discipline")[0]["value"] is None
-    store.move(job["id"], "questions", answers=job["answers"], approved_hash=None)
+    store.move(job["id"], "questions", answers=job["answers"])
     refresh_waiting(cfg, store)
     assert store.get(job["id"])["status"] == "questions"
 
@@ -103,7 +106,7 @@ def test_a_failed_search_is_not_filled_in_again_by_saving_elsewhere(try_form, cf
 def test_edits_made_while_the_form_is_read_again_are_kept(try_form, store, worker, client, monkeypatch):
     """prepare() is the one place that writes answers without saying which copy it worked from."""
     job = try_form(NAME + RESUME + field("Why us?", '<textarea id="why"></textarea>') + BUTTON, step=nothing, **{"Why us?": "old text"})
-    store.move(job["id"], "ready", approved_hash=None)
+    store.move(job["id"], "ready")
     real, path = form.fill, f"/job/{job['id']}"
 
     def meanwhile(*args):
@@ -184,7 +187,7 @@ def test_the_resume_that_is_sent_is_the_one_you_approved(cfg, try_form, worker, 
 @pytest.mark.parametrize("ending", ["rejected", "blocked", "changed"])
 def test_a_job_that_may_have_been_sent_says_so_after_pressing_too(try_form, store, worker, monkeypatch, ending):
     def submit(job):
-        store.move(job["id"], "approved", note=MAYBE_SENT)
+        force(store, job["id"], "approved", note=MAYBE_SENT)
         monkeypatch.setattr(form, "press_submit", lambda *a: (ending, ""))
         worker.submit(store.get(job["id"]))
     job = try_form(NAME + RESUME + BUTTON, step=submit)
@@ -226,7 +229,44 @@ def test_a_corrected_profile_reaches_the_jobs_that_wait(try_form, cfg, store, wo
 @pytest.mark.parametrize("status, words", [("yours", "start it over"), ("check", "Check your email")])
 def test_notes_do_not_point_to_a_window_that_is_gone(cfg, try_form, store, status, words):
     job = try_form(NAME + RESUME + BUTTON, step=nothing)
-    store.move(job["id"], status, note=f"Finish in the browser window. {MAYBE_SENT}")
+    force(store, job["id"], status, note=f"Finish in the browser window. {MAYBE_SENT}")
     Worker(cfg, store, headless=True)  # applybot starts again
     note = store.get(job["id"])["note"]
     assert words in note and "closed" in note and MAYBE_SENT in note and store.get(job["id"])["status"] == status
+
+@pytest.mark.parametrize("label, typed, before, after", [
+    # The profile knows this one, and would say Yes.
+    ("Are you at least 18 years old?", "No", ["Yes", "No"], ["Yes", "No, I am younger"]),
+    ("Why us?", "Because I love maps.", None, ["Culture", "Pay"])])
+def test_your_words_stay_yours_however_often_the_form_is_read(try_form, store, worker, site, label, typed, before, after):
+    ask = lambda choices: field(label + "*", '<select id="q"><option></option>' + "".join(f"<option>{c}</option>" for c in choices) + "</select>"
+                                if choices else '<textarea id="q"></textarea>')
+    job = try_form(NAME + RESUME + ask(before) + BUTTON, step=nothing, **{label: typed})
+    site.pages["page.html"] = HEAD + NAME + RESUME + ask(after) + BUTTON
+    for _ in range(3):  # the form changed, applybot was updated, you changed your profile
+        job = read_again(store, worker, job)
+        got = answers(job, label)[0]
+        assert (job["status"], got["value"], got["tried"], job["unused"]) == ("questions", None, typed, [])
+    refresh_waiting(cfg=worker.cfg, store=store)  # you saved something else meanwhile
+    assert answers(store.get(job["id"]), label)[0]["value"] is None
+    store.save_answer(f"*|{norm(label)}", after[1])  # your own words for it, so these may
+    refresh_waiting(cfg=worker.cfg, store=store)
+    assert answers(store.get(job["id"]), label)[0]["value"] == after[1]
+
+
+def test_what_a_search_box_refused_is_still_yours_later(try_form, cfg, store, worker, site):
+    cfg.profile["education"]["major"] = ["Statistics"]
+    job = try_form(NAME + RESUME + lookup("Discipline*", "Biology", "Statistics") + BUTTON, step=nothing, Discipline="Bio-Genetics")
+    for _ in range(3):
+        job = read_again(store, worker, job)
+        got = answers(job, "Discipline")[0]
+        assert (job["status"], got["value"], got["tried"]) == ("questions", None, "Bio-Genetics")
+    site.pages["page.html"] = HEAD + NAME + RESUME + BUTTON
+    assert read_again(store, worker, job)["unused"] == [{"label": "Discipline", "value": "Bio-Genetics"}]
+
+
+def test_a_tick_is_no_text_to_keep_and_no_text_is_kept_twice():
+    say = lambda label, value, kind="text": dict(label=label, kind=kind, source="you", value=value)
+    job = dict(unused=[dict(label="Why us?", value="Maps.")],
+               answers=[say("I agree", "yes", "checkbox"), say("I agree", "yes", "checkbox"), say("Why us?", "Maps.")])
+    assert without_question(job, []) == job["unused"]

@@ -5,12 +5,18 @@ import json
 import re
 import time
 from collections import Counter
-from datetime import date, datetime
 from pathlib import Path
 
-from .answers import Field, norm
+from .answers import Field, as_date, norm
 
 SCAN = (Path(__file__).parent / "scan.js").read_text(encoding="utf-8")
+# Waits in ms, which real sites need. Most tests shorten them: see quick_pages in tests/conftest.py.
+LOOK = 500    # between looks at the page after pressing submit
+LIST = 1000   # for a dropdown to show its choices. One that shows none is a search box
+KEY = 25      # between keys typed into a search box
+SEARCH = 250  # between looks at what it offers
+LEAVE = 300   # for a page to react when a box is left, or a file attached
+PRESS = 5000  # for the submit button to become free, for example from under a banner
 OPTION = '[role="option"]:visible, .select__option:visible'
 SUBMIT = re.compile(r"^\s*submit( application| your application)?\s*$", re.I)
 # "Thank you for your interest" is not here: refusals say it too.
@@ -42,6 +48,7 @@ FLAGGED = ('[aria-invalid="true"]:visible, .helper-text--error:visible, [class*=
            ' [class*="errorsContainer"]:visible')
 # Ashby stores each answer as it is typed, and Greenhouse uploads the résumé at once.
 SAVES = re.compile(r"ApiSetFormValue|ApiCreateFileUpload|ApiAddManyFiles|ApiSubmitCandidate|amazonaws\.com|upload", re.I)
+STORES = re.compile(r"^https://jobs\.ashbyhq\.com/")  # its last request only names the stored form
 # Everything the form holds right now, as one text.
 CONTENTS = """() => JSON.stringify([...document.querySelectorAll(
   'input:not([type=hidden]),select,textarea,[contenteditable=true],[aria-pressed],.select__single-value,.select__multi-value__label')]
@@ -90,9 +97,11 @@ class Saves:
         else:
             setattr(self, what, getattr(self, what) + 1)
 
-    def settle(self, timeout: float = 30) -> None:
-        """Wait until everything typed so far is stored. Raises when the site did not take something."""
-        if not self.started and "ashbyhq.com" not in self.page.url:
+    def settle(self, given: bool, timeout: float = 30) -> None:
+        """Wait until everything filled in so far is stored. Raises when the site did not take something. Also when it was
+        `given` something and stored nothing: then we no longer know what it would send."""
+        stores = STORES.search(self.page.url)
+        if not self.started and not stores:
             return
         self.last = time.monotonic()  # the last box may not have started saving yet
         end = time.monotonic() + timeout
@@ -101,10 +110,12 @@ class Saves:
             if time.monotonic() > end:
                 raise FormError("the site is still saving your answers")
             self.page.wait_for_timeout(100)
-        done, lost = self.finished, self.lost
+        seen, done, lost = self.started, self.finished, self.lost
         self.started, self.finished, self.lost = 0, [], 0
         if lost or any(self._refused(r) for r in done):
             raise FormError("the site could not save one of the answers")
+        if stores and given and not seen:
+            raise FormError("the site did not store what was filled in, so it may have changed")
 
     @staticmethod
     def _refused(request) -> bool:
@@ -129,7 +140,7 @@ def read(page, plan: dict[str, dict] | None = None) -> list[Field]:
         f.n = seen[norm(f.label)]
         seen[norm(f.label)] += 1
         if f.kind == "combobox":
-            f.options = _choices(page, f, 6000 if (plan or {}).get(f.key, {}).get("options") else 1000)
+            f.options = _choices(page, f, 6000 if (plan or {}).get(f.key, {}).get("options") else LIST)
             if f.options and _is_multi(page, f):
                 f.kind = "checkboxes"  # a dropdown that takes several answers
         fields.append(f)
@@ -186,11 +197,22 @@ def fill(page, fields: list[Field], answers: list[dict], resume: dict | None, sa
     given = {a["key"]: a for a in answers}
     plan = {a["key"]: a.get("value") for a in answers}
     has = lambda f: f.kind != "file" and plan.get(f.key) not in BLANK
+
+    def settle(put: bool) -> None:
+        try:
+            saves.settle(put)
+        except FormError as err:
+            trouble["saving"] = str(err)
+
+    typed = attached = False
     # Files first: some forms read the résumé and overwrite other boxes with what they found.
     for f in fields:
         if f.kind == "file" and plan.get(f.key) and resume and f.key not in saves.attached:
             _attach(page, f, resume)
             saves.attached.add(f.key)
+            attached = True
+    if attached:
+        settle(True)  # apart from the rest, or a stored file would hide that no answer is stored
     for f in fields:
         if not has(f) or _gone(page, f):
             continue
@@ -198,6 +220,7 @@ def fill(page, fields: list[Field], answers: list[dict], resume: dict | None, sa
             if _holds(page, f, plan[f.key]):
                 continue
             _put(page, f, plan[f.key])
+            typed = True
         except FormError as err:
             if resume is None and err.offers is not None:
                 if note := _settle_search(page, f, given[f.key], err.offers):
@@ -214,11 +237,8 @@ def fill(page, fields: list[Field], answers: list[dict], resume: dict | None, sa
                 given[f.key]["value"] = plan[f.key] = picked
     # Leaving a box makes Ashby save it. If pressing submit is what leaves it, the press is ignored.
     page.evaluate("document.activeElement && document.activeElement.blur()")
-    page.wait_for_timeout(300)
-    try:
-        saves.settle()
-    except FormError as err:
-        trouble["saving"] = str(err)
+    page.wait_for_timeout(LEAVE)
+    settle(typed)
     wrong = check(page, fields, answers)
     return list({**wrong, **trouble}.values())
 
@@ -238,7 +258,7 @@ def _settle_search(page, f: Field, answer: dict, offers: list[str]) -> str:
     except Exception:
         pass  # check() says so if something is left in the box
     tried = answer["value"]
-    answer.update(value=None, source="blank", tried=tried, offers=offers[:12])
+    answer.update(value=None, source="you" if answer["source"] == "you" else "blank", tried=tried, offers=offers[:12])
     return f"the site does not know {tried!r} for {f.label!r}"
 
 
@@ -272,7 +292,7 @@ def _attach(page, f: Field, resume: dict) -> None:
         shown.wait_for(timeout=30000)
     except Exception:
         raise FormError(f"the site did not take {resume['name']}") from None
-    page.wait_for_timeout(1500 if "lever.co" in page.url else 300)  # Lever fills boxes from the file
+    page.wait_for_timeout(1500 if "lever.co" in page.url else LEAVE)  # Lever fills boxes from the file
 
 
 def _complaint(page, f: Field) -> str:
@@ -281,16 +301,6 @@ def _complaint(page, f: Field) -> str:
         const box = el.closest('[data-field-path],.field-wrapper,.field') || el;
         const bad = [...box.querySelectorAll('[class*=validationError],.helper-text--error')].find(e => e.offsetHeight && e.textContent.trim());
         return bad ? bad.textContent.trim() : '' }""")
-
-
-def as_date(text: str) -> date | None:
-    """A full calendar date, or None. "May 2028" is not one, and we never make up the day."""
-    for style in ("%Y-%m-%d", "%m/%d/%Y"):
-        try:
-            return datetime.strptime(str(text).strip(), style).date()
-        except ValueError:
-            pass
-    return None
 
 
 def _put(page, f: Field, value) -> None:
@@ -333,7 +343,7 @@ def _pick(page, f: Field, box, value: str) -> None:
             box.scroll_into_view_if_needed()
             box.click()
             box.fill("")
-            box.press_sequentially(typed, delay=25)
+            box.press_sequentially(typed, delay=KEY)
         texts, same = [], 0
         for _ in range(24):  # search boxes keep refining for a moment
             last, texts = texts, page.locator(OPTION).all_inner_texts()
@@ -342,14 +352,14 @@ def _pick(page, f: Field, box, value: str) -> None:
             # Some school lists add the country and web address on lines of their own.
             names = [clean(t) if f.options else clean(t.strip().split("\n")[0]) for t in texts]
             hit = _match(names, value, whole=bool(f.options), settled=same >= 4, place=bool(PLACE.search(f.label)))
-            if hit is not None and names.count(names[hit]) > 1 and len({t for t, n in zip(texts, names) if n == names[hit]}) > 1:
+            if hit is not None and names.count(names[hit]) > 1 and len({t for t, n in zip(texts, names, strict=True) if n == names[hit]}) > 1:
                 hit = None  # one name, two countries
             if hit is not None and _click_option(page, hit, texts[hit]):
                 box.evaluate("(el, t) => el.setAttribute('data-applybot-picked', t)", names[hit])
                 return
             if typed is not None and same >= (8 if texts else 12):  # it has had its time
                 break
-            page.wait_for_timeout(250)
+            page.wait_for_timeout(SEARCH)
         if typed is not None:
             offers = offers or list(dict.fromkeys(names))
     page.keyboard.press("Escape")
@@ -447,9 +457,9 @@ def _same_phone(shown: str, value: str) -> bool:
         or (value.strip().startswith("+") and len(a) >= 7 and b.endswith(a) and len(b) - len(a) <= 3)
 
 
-def forbids(page) -> str:
+def forbids(text: str) -> str:
     """The sentence in which an employer says no to automated applications, or ""."""
-    for s in _sentences(page.locator("body").inner_text()):
+    for s in _sentences(text):
         if BY_MACHINE.search(s) and UNWELCOME.search(s) and not SOFTWARE.search(s):
             return s
     return ""
@@ -464,7 +474,7 @@ def flagged(page) -> list[str]:
     """What the site complains about right now, in its own words."""
     out = []
     for text in page.locator(FLAGGED).all_inner_texts():
-        text = re.sub(r"\s+", " ", text).strip()
+        text = clean(text)
         if text not in out:
             out.append(text)
     return out
@@ -478,7 +488,7 @@ def submit_button(page):
     if complaints := flagged(page):
         raise FormError(f"the site already flags an answer: {'; '.join(filter(None, complaints)) or 'see the window'}")
     try:
-        button.click(trial=True, timeout=5000)  # everything a click needs, without the click
+        button.click(trial=True, timeout=PRESS)  # everything a click needs, without the click
     except Exception:
         if page.is_closed():
             raise
@@ -498,7 +508,7 @@ def contents(page) -> str:
     return page.evaluate(CONTENTS)
 
 
-def press_submit(page, button, checked: str, wait_ms: int = 25000) -> tuple[str, str]:
+def press_submit(page, button, checked: str, permit, wait_ms: int = 25000) -> tuple[str, str]:
     """Press submit once. Returns what happened, and the site's own words where it gave any.
 
     submitted, blocked (CAPTCHA or code), rejected (answers flagged), refused, or unclear. Also "changed": the
@@ -508,6 +518,7 @@ def press_submit(page, button, checked: str, wait_ms: int = 25000) -> tuple[str,
         {capture: true, once: true})""" % CONTENTS, checked)
     # Postings often say "thank you for your application" up front, so only new sentences count.
     before, address = clean(" ".join(_sentences(page.locator("body").inner_text()))), page.url
+    permit.spend()
     button.click()
     try:
         if page.evaluate("document.documentElement.dataset.applybotStopped"):
@@ -515,8 +526,8 @@ def press_submit(page, button, checked: str, wait_ms: int = 25000) -> tuple[str,
     except Exception:
         if page.is_closed():
             raise  # otherwise the press has already led to another page
-    for _ in range(wait_ms // 500):
-        page.wait_for_timeout(500)
+    for _ in range(wait_ms // LOOK):
+        page.wait_for_timeout(LOOK)
         try:
             body = page.locator("body").inner_text(timeout=5000)
         except Exception:

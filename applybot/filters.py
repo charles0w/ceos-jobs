@@ -4,6 +4,7 @@ Rule of the module: when the text does not say, keep the job. You see it before 
 """
 from __future__ import annotations
 
+import functools
 import itertools
 import re
 
@@ -66,6 +67,7 @@ DEGREES = {
                 r"\bmsc?(/|,? or ph)|\bma/ph",
     "Bachelor's": r"bachelor|undergrad|\bbsc?\b|\bb\.(s|a)\b|/\s?ba\b|\bba/",
 }
+DEGREE_NAMES = ("Associate's", *DEGREES)
 ANY_DEGREE = re.compile(r"\b(all|any) (degree|level)", re.I)
 
 US = re.compile(
@@ -153,14 +155,21 @@ def states_season(title: str) -> bool:
     return not (right_season(title, "Summer 1900") and right_season(title, "Winter 1900"))
 
 
-def degree_name(text: str) -> str:
+def _spelled(text: str, names) -> str:
     """The feed's spelling: "bachelors" and "Bachelor" are both "Bachelor's"."""
     plain = lambda t: re.sub(r"[^a-z]|s$", "", t.lower())
-    return next((name for name in ("Associate's", *DEGREES) if plain(name) == plain(text)), text)
+    return next((name for name in names if plain(name) == plain(text)), text)
 
 
+@functools.cache  # asked for every row of the feed
+def degree_name(text: str) -> str:
+    return _spelled(text, DEGREE_NAMES)
+
+
+@functools.cache
 def category_name(text: str) -> str:
-    return next((name for name in FIELDS if name.lower() == text.lower()), FIELD_NAMES.get(text, text))
+    name = _spelled(text, (*FIELDS, *FIELD_NAMES))
+    return FIELD_NAMES.get(name, name)
 
 
 def right_degree(title: str, degree: str) -> bool:
@@ -172,6 +181,8 @@ def right_degree(title: str, degree: str) -> bool:
 
 def right_field(title: str, categories: list[str]) -> bool:
     chosen = {category_name(c) for c in categories}
+    if not chosen:
+        return False
     if any(name in chosen and re.search(pattern, title, re.I) for name, pattern in FIELDS.items()):
         return True
     return bool(BROAD.search(title)) and not OTHER_FIELD.search(title)

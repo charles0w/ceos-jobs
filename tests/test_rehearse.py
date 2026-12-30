@@ -8,7 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from playwright.sync_api import sync_playwright
 
-from applybot.rehearse import Guard, is_read, sample
+from applybot.guard import Guard, is_read
+from applybot.rehearse import sample
 
 GRAPHQL = "https://jobs.ashbyhq.com/api/non-user-graphql"
 
@@ -137,6 +138,27 @@ def test_no_write_gets_past_the_guard(guarded, server, attack):
     guarded.wait_for_timeout(700)
     leaks = [s for s in server.seen if s[1] not in ("/form", "/favicon.ico", "/leak.js")]
     assert leaks == []
+
+
+@pytest.mark.parametrize("address, stays", [
+    ("/save?name=Sam", True), ("/save?name=Sam+Lee", True), ("/save?name=Lee,%20Sam", True), ("/save?phone=4155550134", True),
+    ("/save?phone=%2B1%20(415)%20555-0134", True), ("/save?d=%7B%22email%22%3A%22sam%40example.com%22%7D", True),
+    ("/save/sam@example.com", True), ("/save/sam%40example.com?x", True),
+    ("/search?q=Samford+University", False), ("/search?q=Lee+University", False), ("/search?q=Berkeley&page=1", False),
+])
+def test_an_address_may_not_carry_who_you_are(worker, server, address, stays):
+    page = worker._reading_page()
+    page.goto(server.base + "/form")
+    page.evaluate("url => fetch(url).then(() => 0)", address)
+    assert (("GET", address) not in server.seen) == stays
+
+
+def test_a_company_with_your_name_can_be_opened(worker, server):
+    """Greenhouse puts the company in the address: /embed/job_app?for=lee"""
+    page = worker._reading_page()
+    page.goto(server.base + "/form?for=lee")
+    page.evaluate("() => Promise.all([fetch('/questions?for=lee'), fetch('/save?name=Sam')]).then(() => 0)")
+    assert server.seen == [("GET", "/form?for=lee"), ("GET", "/questions?for=lee")]
 
 
 def test_the_attacks_work_without_the_guard(server):

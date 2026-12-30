@@ -7,9 +7,11 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+import yaml
 
-from applybot import filters, finder, links, names, net
-from applybot.worker import Worker
+from conftest import force
+from applybot import config, filters, finder, links, names, net
+from applybot.store import BY_HAND
 
 U = "7e0dafe8-3eec-442e-aa76-a4d84d779fb1"
 U2 = "8e0dafe8-3eec-442e-aa76-a4d84d779fb2"
@@ -130,11 +132,6 @@ def test_field(title, ok):
     assert filters.right_field(title, ["Software", "AI/ML/Data", "Quant"]) is ok
 
 
-@pytest.mark.parametrize("change", [dict(degree="bachelors"), dict(categories=["software"]), dict(term="summer 2027"), dict(term="")])
-def test_settings_need_not_be_spelled_exactly(cfg, change):
-    assert len(finder.from_feed([row()], {**cfg.settings, **change})) == 1
-
-
 def test_an_empty_term_does_not_make_every_job_an_internship():
     assert not filters.is_internship({"title": "Senior Software Engineer"}, "")
 
@@ -191,9 +188,24 @@ def test_feed_filter(cfg, store):
     keep = finder.from_feed([row()], cfg.settings)
     assert len(keep) == 1
     for change in (dict(active=False), dict(terms=["Fall 2026"]), dict(category="Hardware"), dict(degrees=["PhD"]),
-                   dict(locations=["London, UK"]), dict(date_posted=time.time() - 9 * 86400), dict(title="PhD Research Intern")):
+                   dict(locations=["London, UK"]), dict(date_posted=time.time() - 99 * 86400), dict(title="PhD Research Intern")):
         assert finder.from_feed([row(**change)], cfg.settings) == [], change
     assert finder.queue(store, keep[0]) and finder.queue(store, keep[0]) is None  # never queued twice
+
+
+def test_jobs_applybot_can_fill_in_may_be_older(cfg):
+    old, by_hand = time.time() - 60 * 86400, "https://acme.wd1.myworkdayjobs.com/x/job/y_1"
+    rows = [row(date_posted=old), row(date_posted=old, url=by_hand), row(url=by_hand)]
+    assert [i["posted_at"] == old for i in finder.from_feed(rows, cfg.settings)] == [True, False]
+    cfg.settings.update(max_age_days_fillable=7, max_age_days=90)
+    assert [i["url"] for i in finder.from_feed(rows, cfg.settings)] == [by_hand, by_hand]
+
+
+def test_a_job_on_another_site_never_waits_to_be_read(cfg, store):
+    item = finder.from_feed([row(url="https://acme.wd1.myworkdayjobs.com/x/job/y_1")], cfg.settings)[0]
+    pasted, _ = finder.add_link(store, "https://jobs.example.com/77")
+    for job_id in (finder.queue(store, item), pasted):
+        assert (store.get(job_id)["status"], store.get(job_id)["note"]) == ("yours", BY_HAND)
 
 
 def test_jobs_with_no_stated_season_are_kept_unless_you_say_otherwise(cfg):
@@ -216,7 +228,7 @@ def test_a_new_feed_format_is_reported_not_ignored(cfg, rows):
 
 
 def test_skipped_companies_match_however_they_are_written(cfg):
-    cfg.settings["skip_companies"] = ["acme inc", 42]
+    cfg.settings["skip_companies"] = ["acme inc", "42"]
     assert finder.from_feed([row(company_name="Acme, Inc.")], cfg.settings) == []
 
 
@@ -226,32 +238,30 @@ def test_one_unclear_place_keeps_a_job(cfg):
     assert not finder.from_feed([row(locations=["Paris, France", "Remote in Belarus"])], cfg.settings)
 
 
+def typed(cfg, **change):
+    (cfg.home / "settings.yaml").write_text(yaml.safe_dump(change), encoding="utf-8")
+    return config.load().settings
+
+
 @pytest.mark.parametrize("change", [
     dict(skip_companies="Jane Street"), dict(skip_companies=[""]), dict(skip_companies=[None, "!"]), dict(skip_companies=None),
-    dict(categories="Software"), dict(categories="Software, Quant"), dict(max_age_days="2"), dict(max_age_days=None),
-    dict(term=2027), dict(title_exclude=None), dict(degree=None),
+    dict(categories="Software"), dict(categories="quant, software"), dict(categories=["software engineering"]),
+    dict(max_age_days="2"), dict(max_age_days=None), dict(term="summer  2027"), dict(term=2027), dict(title_exclude=None),
+    dict(degree="bachelors"),
 ])
 def test_settings_typed_loosely_still_find_jobs(cfg, change):
-    s = {**cfg.settings, **change}
-    assert [i["company"] for i in finder.from_feed([row()], s)] == ["Acme"]
+    assert [i["company"] for i in finder.from_feed([row()], typed(cfg, **change))] == ["Acme"]
 
 
 def test_a_company_skipped_without_a_list_is_skipped(cfg):
-    s = {**cfg.settings, "skip_companies": "Jane Street"}
+    s = typed(cfg, skip_companies="Jane Street")
     assert [i["company"] for i in finder.from_feed([row(), row(company_name="Jane Street")], s)] == ["Acme"]
 
 
-@pytest.mark.parametrize("key, value, says", [
-    ("max_age_days", "soon", "must be a number"), ("title_exclude", "(manager", "not a valid search pattern"),
-    ("us_only", "maybe", "must be true or false"), ("categories", [], "is empty"), ("watch", "stripe", "company names under"),
-    ("watch", {"workday": ["x"]}, "company names under"),
-])
-def test_a_mistake_in_settings_is_named_once_and_no_site_is_blamed(boards, cfg, store, key, value, says):
-    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/{b}/{U}", active=False) for b in "abcd"]
-    cfg.settings[key] = value
-    assert boards.sweep() == 0 and boards.sweep() == 0
-    said, = boards.log
-    assert key in said and says in said and boards.asked == [] and not store.meta("pause_ashby")
+def test_without_a_category_nothing_fits(boards, cfg):
+    """`check` says so. The feed and the boards are not to blame."""
+    cfg.settings["categories"] = []
+    assert boards.sweep() == 0 and boards.log == []
 
 
 def test_the_feed_may_label_a_degree_we_do_not_know(cfg):
@@ -388,7 +398,7 @@ def boards(web, cfg, store, monkeypatch):
     """The three sites and the feed, at `web`. No waiting between requests."""
     monkeypatch.setattr(finder, "PAUSE", 0)
     monkeypatch.setattr(finder, "WAIT", 60)
-    monkeypatch.setattr(finder, "_board_url", lambda ats, board: f"{web.base}/{ats}/{board}")
+    monkeypatch.setattr(finder, "board_url", lambda ats, board: f"{web.base}/{ats}/{board}")
     web.titles = {}
     monkeypatch.setattr(finder, "company_name", lambda ats, board: web.titles.get(board, board.title()))
     monkeypatch.setattr(finder, "resolve_board", lambda store, link, company: (link, True))
@@ -461,7 +471,7 @@ def test_a_missing_board_is_asked_for_less_and_less(boards, store):
 
 
 def test_one_bad_board_does_not_stop_the_rest(boards, cfg):
-    cfg.settings["watch"] = {"greenhouse": ["gone", "broken", "https://job-boards.greenhouse.io/Good/"], "ashby": "acme"}
+    cfg.settings["watch"] = {"greenhouse": ["gone", "broken", "https://job-boards.greenhouse.io/Good/"], "ashby": ["acme"]}
     boards.pages["/feed"] = lambda h: h.reply(500)
     boards.pages["/greenhouse/broken"] = {"jobs": [{"x": 1}]}
     boards.pages["/greenhouse/good"] = {"jobs": [{"bad": "row"}, gh(1), gh(2, location=None), gh(3, first_published=None)]}
@@ -469,6 +479,66 @@ def test_one_bad_board_does_not_stop_the_rest(boards, cfg):
     assert boards.sweep() == 4
     said = "\n".join(boards.log)
     assert "feed: " in said and "greenhouse/gone: no such board" in said and "greenhouse/broken: " in said
+
+
+@pytest.fixture
+def waiting(boards, store):
+    """Four jobs from one board that wait for you, one of them pasted."""
+    boards.pages["/feed"] = [row(active=False)]
+    boards.jobs = [gh(n) for n in range(1, 5)]
+    boards.tag = False
+    boards.pages["/greenhouse/acme"] = lambda h: h.reply(304) \
+        if boards.tag and h.headers.get("If-None-Match") == f'"{len(boards.jobs)}"' else \
+        h.reply(200, json.dumps({"jobs": boards.jobs}).encode(), ETag=f'"{len(boards.jobs)}"')
+    boards.pages["/feed"].append(row(active=False, url="https://job-boards.greenhouse.io/acme/jobs/9"))
+    boards.sweep()
+    with store.db() as db:
+        db.execute("UPDATE jobs SET source='you' WHERE key='greenhouse:4'")
+    for n, status in enumerate(("questions", "ready", "approved", "ready"), 1):
+        force(store, store.by_key(f"greenhouse:{n}")["id"], status, answers=[{"key": "x#0", "value": "Mine"}])
+
+    def look():
+        boards.later()
+        boards.sweep()
+        return "".join(store.by_key(f"greenhouse:{n}")["status"][0] for n in range(1, 5))
+    boards.look = look
+    return boards
+
+
+def test_a_posting_that_was_taken_down_is_said_after_two_looks(waiting, store):
+    assert waiting.look() == "qrar"
+    waiting.jobs = []
+    assert waiting.look() == "qrar"
+    assert waiting.look() == "ffar"  # never one you approved or pasted
+    job = store.by_key("greenhouse:1")
+    assert job["note"] == finder.TAKEN_DOWN and job["answers"][0]["value"] == "Mine"
+    store.move(job["id"], "new")  # you had its form read again, and it is open after all
+    store.move(job["id"], "questions")
+    assert waiting.look() == waiting.look() == "qfar"
+    assert waiting.log == []
+
+
+def test_a_posting_missing_for_a_moment_is_left_alone(waiting):
+    all_of_them = waiting.jobs
+    for _ in range(3):
+        waiting.jobs = []
+        assert waiting.look() == "qrar"
+        waiting.jobs = all_of_them
+        assert waiting.look() == "qrar"
+    waiting.pages["/greenhouse/acme"] = lambda h: h.reply(503)
+    assert waiting.look() == waiting.look() == "qrar"
+
+
+def test_the_same_list_again_counts_as_a_look(waiting):
+    waiting.look()
+    waiting.tag, waiting.jobs = True, waiting.jobs[1:]
+    with_one_less = waiting.look()  # a new list, then "nothing changed"
+    assert (with_one_less, waiting.look()) == ("qrar", "frar")
+
+
+def test_a_job_the_site_names_but_we_cannot_read_is_not_gone(waiting):
+    waiting.jobs = [{"id": 1}, *waiting.jobs[1:]]
+    assert waiting.look() == waiting.look() == waiting.look() == "qrar"
 
 
 def test_a_busy_site_is_left_alone(boards, cfg, store):
@@ -596,6 +666,21 @@ def test_a_guessed_board_must_really_have_the_job(store, monkeypatch):
     assert finder.resolve_board(store, link, "Somebody Else") == (link, True)
 
 
+def test_the_newest_job_in_the_feed_is_queued_first(boards, store):
+    """The worker starts reading while the feed is still being queued, and the feed has its oldest jobs first."""
+    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/a{n}/{U[:-1]}{n}", date_posted=time.time() - (9 - n) * 86400) for n in range(4)]
+    boards.sweep()
+    assert [store.get(i)["key"][-1] for i in range(1, 5)] == ["3", "2", "1", "0"]
+
+
+def test_pasting_a_job_that_waits_to_be_read_puts_it_first(cfg, store):
+    jobs = [finder.queue(store, finder.from_feed([row(url=f"https://jobs.ashbyhq.com/acme/{U[:-1]}{n}")], cfg.settings)[0]) for n in range(2)]
+    old = next(i for i in jobs if i != store.next("new")["id"])
+    job_id, said = finder.add_link(store, store.get(old)["url"])
+    assert job_id == old and "read next" in said
+    assert store.next("new")["id"] == old and store.next("new")["source"] == "you"  # which no daily limit holds up
+
+
 def test_boards_behind_company_pages_are_learned_too(boards, store, monkeypatch):
     boards.pages["/feed"] = [row(url="https://hrt.example/jobs?gh_jid=77", company_name="HRT", terms=["Fall 2026"])]
     boards.pages["/greenhouse/wehrtyou"] = {"jobs": [gh(78)]}
@@ -680,8 +765,7 @@ def test_a_board_that_can_not_be_found_goes_to_you(greenhouse, cfg, store):
     greenhouse.answer = 404, {}, b""
     store.set_meta("pause_greenhouse", 0)
     greenhouse.sweep()
-    assert Worker(cfg, store, headless=True).prepare(store.get(job_id)) == "yours"
-    assert "not supported" in store.get(job_id)["note"]
+    assert (store.get(job_id)["status"], store.get(job_id)["note"]) == ("yours", BY_HAND)
 
 
 def test_the_wrong_company_in_the_feed_does_not_reach_your_answers(boards, cfg, store):
@@ -731,8 +815,8 @@ def test_a_name_we_had_to_guess_is_not_remembered(boards, cfg, store, monkeypatc
 
 def test_labels_in_the_feed_also_count_on_the_board(boards, cfg, store):
     ids = [f"{n}{U[1:]}" for n in range(5)]
-    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/acme/{i}", **labels) for i, labels in zip(ids, (
-        dict(degrees=["PhD"]), dict(terms=["Fall 2027"]), dict(category="Hardware"), dict(active=False)))]
+    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/acme/{i}", **labels) for i, labels in zip(ids[:4], (
+        dict(degrees=["PhD"]), dict(terms=["Fall 2027"]), dict(category="Hardware"), dict(active=False)), strict=True)]
     boards.pages["/ashby/acme"] = {"jobs": [ash(i) for i in ids]}
     assert boards.sweep() == 2
     assert {j["job_id"] for j in store.list("new")} == set(ids[3:])
@@ -819,7 +903,7 @@ def test_requests_to_one_site_are_spaced_out_across_threads(monkeypatch):
     monkeypatch.setattr(finder, "PAUSE", 0.05)
     monkeypatch.setitem(finder._free_at, "lever", 0.0)
     times = []
-    threads = [threading.Thread(target=lambda: (finder._take_turn("lever"), times.append(time.monotonic()))) for _ in range(5)]
+    threads = [threading.Thread(target=lambda: (finder.take_turn("lever"), times.append(time.monotonic()))) for _ in range(5)]
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert max(times) - min(times) >= 0.19
@@ -837,7 +921,7 @@ def test_past_applications_are_never_queued_again(store):
 def test_listing_a_job_as_applied_takes_it_out_of_the_queue(store, cfg):
     item = finder.from_feed([row()], cfg.settings)[0]
     job_id = finder.queue(store, item)
-    store.move(job_id, "approved", approved_hash="x")
+    force(store, job_id, "approved", approved_hash="x")
     finder.record_past(store, [item["url"]])
     job = store.get(job_id)
     assert (job["status"], job["approved_hash"]) == ("submitted", None)

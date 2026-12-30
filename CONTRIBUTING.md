@@ -4,9 +4,14 @@
 uv sync
 uv run playwright install chromium
 uv run pytest -n 4
+uv run ruff check
 ```
 
 On Linux, add `--with-deps` if the browser does not start. To use a browser you already have, set `APPLYBOT_TEST_BROWSER` to its full path. The tests run against local copies of forms and never contact a real site.
+
+Local copies stay the same when a real site changes. So once a week, `scripts/canary.py` practises on one open internship on Greenhouse and one on Ashby, with a made-up person and nothing sent, and the end-to-end tests run in the Google Chrome that GitHub installs. When that fails, GitHub emails whoever last changed the schedule. It stops the weekly run after 60 days without a commit: start it again under Actions, "canary".
+
+Waits for real pages are named constants, and the tests shorten them. Mark a test about timing with `@pytest.mark.real_waits`.
 
 ## Rules that must not break
 
@@ -15,7 +20,18 @@ On Linux, add `--with-deps` if the browser does not start. To use a browser you 
 - Consent boxes are always the person's.
 - Never press Submit twice.
 - No CAPTCHA solving, and nothing that hides the automation.
-- `rehearse.py` treats any request it does not recognize as a write, and blocks it. Don't loosen that.
+- `guard.py` treats any request it does not recognize as a write, and blocks it. Don't loosen that.
+- The log holds numbers, kinds of errors and places in the code. Never an answer, a question, a company or the text of an error. See `log.py`.
+
+## Add an answer rule
+
+The rules are in `applybot/answers.py`. The questions they are tested with are in `tests/questions.yaml`, and each is asked for all the made-up people in `tests/people.py`. If only you need an answer, put it in your own `answers.yaml` instead.
+
+1. Add the question to `tests/questions.yaml` first, word for word from a real form, with the right answer for each person. Write `ask` where the profile does not settle it. Run `uv run pytest tests/test_questions.py` and see it fail.
+2. Write the rule until it passes.
+3. Add at least two look-alikes with `answer: ask`: questions with nearly the same words that your rule must leave blank. For "Are you at least 18 years old?" these are "Do you have 18 years of experience?" and "Are you at least 18 years old with a valid driver's license?".
+
+A test fails when two topics (permission to work, age, studies and so on) want the same question. Make your rule narrower then. A rule that is not sure returns nothing. A blank costs the person a few seconds, a wrong answer can cost them the job.
 
 ## Changes
 

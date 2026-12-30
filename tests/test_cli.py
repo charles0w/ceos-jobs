@@ -13,11 +13,13 @@ import threading
 import time
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from applybot import ask, cli, config, finder
+from applybot.worker import Worker
 
 from conftest import PROFILE
 
@@ -26,7 +28,7 @@ from conftest import PROFILE
 def run(monkeypatch, capsys):
     """Run a command. A traceback fails the test, because the error would escape."""
     monkeypatch.setenv("APPLYBOT_HEADLESS", "1")
-    monkeypatch.setattr(cli, "browser_trouble", lambda settings: None)
+    monkeypatch.setattr(cli, "browser_version", lambda settings: "chrome 1")
 
     def _run(*args):
         code = cli.main([str(a) for a in args])
@@ -55,6 +57,18 @@ def test_first_steps_in_order(run, tmp_path, monkeypatch):
     write("resume.pdf", "%PDF-1.4")
     edit_profile()
     assert run("check") == (0, run("check")[1]) and "Ready to run." in run("check")[1]
+
+
+def test_versions_come_first_even_when_the_setup_is_wrong(run, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPLYBOT_HOME", str(tmp_path / ".ceos-jobs"))
+    code, said = run("check")
+    first, log = said.splitlines()[:2]
+    assert code == 1 and re.match(r"applybot \d+\.\d+\.\d+( \([\w-]+\))?, Python 3\.\d+\.\d+, Playwright \d+\.", first)
+    assert log.endswith(os.path.join("~", ".ceos-jobs", "applybot.log")) and str(tmp_path) not in log
+    with pytest.raises(SystemExit) as done:
+        run("--version")
+    assert not done.value.code
 
 
 def test_init_never_overwrites(run, cfg):
@@ -155,6 +169,8 @@ def test_yes_and_no(cfg):
     ("settings.yaml", "watch:\n  workday: [intel]\n", "can only check"),
     ("settings.yaml", "watch: stripe\n", "needs company names"),
     ("settings.yaml", "watch:\n  ashby: ['replit, notion']\n", "use the company's name"),
+    ("settings.yaml", "watch:\n  greenhouse: ['https://stripe.com/jobs']\n", "use the company's name"),
+    ("settings.yaml", "watch:\n  greenhouse: ['https://jobs.ashbyhq.com/replit']\n", "use the company's name"),
     ("settings.yaml", "already_applied: [https://jobs.ashbyhq.com/replit]\n", "already_applied"),
 ])
 def test_mistakes_are_explained(run, cfg, name, text, hint):
@@ -202,6 +218,7 @@ def test_search_words_are_matched_to_the_feeds_own(run, cfg):
     ("term: 2027\n", "like Summer 2027"),
     ("categories: [Sofware]\n", "no categories 'Sofware'"),
     ("categories: []\n", "categories is empty"),
+    ("categories: Software, Sofware\n", "no categories 'Sofware'"),
     ("categories:\n", "categories is empty"),
 ])
 def test_search_words_the_feed_does_not_have(run, cfg, text, hint):
@@ -227,7 +244,8 @@ def test_empty_files(run, cfg, text):
     (dict(resumes=[{"path": "empty.pdf"}]), "empty file"),
     (dict(resumes=[{"path": "."}]), "not found"),
 ])
-def test_doubtful_answers_stop_the_run(run, cfg, sections, hint):
+def test_doubtful_answers_stop_the_run(run, cfg, monkeypatch, sections, hint):
+    monkeypatch.setattr(cli, "taken", lambda port: False)  # your own applybot may be running next to the tests
     write("resume.pages", "x")
     write("empty.pdf", "")
     edit_profile(**sections)
@@ -253,6 +271,17 @@ def test_typos_are_pointed_out(run, cfg):
     assert "no categories 'softwear'" in said
 
 
+@pytest.mark.parametrize("work, asked", [
+    (dict(us_authorized=True, us_citizen=True, needs_sponsorship=False, over_18=True), set()),
+    (dict(us_authorized=True, us_citizen=False, needs_sponsorship=False, over_18=True), {"permanent_resident", "us_person"}),
+    (dict(us_authorized=True, us_citizen=False, needs_sponsorship=True), {"permanent_resident", "us_person", "needs_sponsorship_now", "over_18"}),
+])
+def test_what_follows_from_your_answers_is_not_called_blank(cfg, work, asked):
+    edit_profile(work=work)
+    note = next(n for n in config.notes(config.load()) if "blank" in n)
+    assert set(re.findall(r"work\.(\w+)", note)) == asked
+
+
 def test_template_has_no_notes_of_its_own(run, cfg):
     write("settings.yaml", (config.TEMPLATES / "settings.yaml").read_bytes())
     code, said = run("check")
@@ -260,16 +289,47 @@ def test_template_has_no_notes_of_its_own(run, cfg):
 
 
 # -- the computer ----------------------------------------------------------------
+def browser_trouble(channel):
+    with pytest.raises(cli.Stop) as stopped:
+        cli.browser_version({"browser_path": "", "browser_channel": channel})
+    return str(stopped.value)
+
+
 def test_missing_browser_is_explained(cfg):
-    assert "Install Google Chrome" in cli.browser_trouble({"browser_path": "", "browser_channel": "chrome-canary"})
-    said = cli.browser_trouble({"browser_path": "", "browser_channel": "crome"})
+    assert "Install Google Chrome" in browser_trouble("chrome-canary")
+    said = browser_trouble("crome")
     assert "not a browser I know" in said and "Install Google" not in said
-    assert cli.browser_trouble(cfg.settings) is None
+    assert re.fullmatch(r"\w+ \d+(\.\d+)+", cli.browser_version(cfg.settings))
+
+
+def test_an_installed_browser_keeps_its_sandbox():
+    assert config.browser_options({"browser_path": "", "browser_channel": "chrome"}) == dict(channel="chrome", chromium_sandbox=True)
+    assert config.browser_options({"browser_path": "/x", "browser_channel": "chrome"}) == dict(executable_path="/x")
+    assert config.browser_options({"browser_path": "", "browser_channel": ""}) == {}
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() != 0, reason="only root is refused a sandbox everywhere")
+def test_no_sandbox_is_explained(cfg, monkeypatch):
+    options = dict(config.browser_options(cfg.settings), chromium_sandbox=True)
+    monkeypatch.setattr(config, "browser_options", lambda settings: options)
+    assert "not as root" in browser_trouble("chrome")
+
+
+@pytest.mark.skipif(not os.environ.get("APPLYBOT_TEST_CHANNEL"), reason="needs an installed browser")
+def test_the_installed_browser_really_starts_with_its_sandbox(cfg, store):
+    """The first run on a new computer: `check`, then the hidden and the visible browser."""
+    cfg.settings.update(browser_path="", browser_channel=os.environ["APPLYBOT_TEST_CHANNEL"])
+    print(cli.browser_version(cfg.settings))
+    with Worker(cfg, store, headless=True) as worker:
+        worker._reading_page()
+        page = worker._submitting_page()
+        page.goto("chrome://version")
+        assert "--no-sandbox" not in page.locator("#command_line").inner_text()
 
 
 def test_missing_playwright_browser_says_how_to_get_it(monkeypatch, tmp_path):
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
-    assert "playwright install chromium" in cli.browser_trouble({"browser_path": "", "browser_channel": ""})
+    assert "playwright install chromium" in browser_trouble("")
 
 
 def test_browser_path_that_does_not_exist(run, cfg):
@@ -342,9 +402,17 @@ def test_download_that_stops_halfway(run, cfg, site):
     assert code == 1 and "The job feed: " in said, said
 
 
+def test_the_feed_is_not_blamed_for_an_empty_setting(run, cfg, monkeypatch):
+    monkeypatch.setattr(finder, "fetch", lambda *_: ([], None))
+    write("settings.yaml", "categories: []\n")
+    code, said = run("find")
+    assert code == 0 and "0 matching jobs" in said, said
+
+
 def test_one_bad_link_does_not_stop_the_others(run, cfg):
     code, said = run("add", "hello", "https://jobs.ashbyhq.com/replit", "https://example.com/careers/1")
     assert code == 1 and "not a web link" in said and "watch" in said and "example.com/careers/1: added" in said
+    assert "Apply by hand" in said and "can't fill in" in said
 
 
 def test_rehearse_checks_the_link_and_the_report_folder_first(run, cfg, tmp_path):
@@ -389,6 +457,16 @@ def test_rehearsal_on_a_site_you_submit_yourself(run, cfg, monkeypatch):
     assert "Name them: (blank) [needs your answer]" in said
 
 
+def test_rehearsal_of_a_form_that_wants_another_file(run, cfg, monkeypatch):
+    from applybot import rehearse
+    monkeypatch.setattr(rehearse, "run", lambda *_: dict(
+        company="Acme", title="Intern", prepared="ready", result="yours", would_send=[], answers=[
+            dict(label="Cover Letter. PDF only", kind="file", required=True, value=None, source="blank")],
+        note="Filled in and waiting in the browser window. Add the file (Cover Letter. PDF only), press submit, then mark it submitted here."))
+    code, said = run("rehearse", "https://boards.greenhouse.io/acme/jobs/1")
+    assert code == 0 and "You add a file yourself (Cover Letter. PDF only), so the practice ends here." in said
+
+
 def test_damaged_job_list(run, cfg):
     write("applybot.db", "this is not a database " * 50)
     code, said = run("add", "https://example.com/1")
@@ -406,6 +484,14 @@ def test_company_names_a_windows_console_cannot_show(run, cfg, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="sends a Unix signal")
+def test_a_job_can_not_steer_the_terminal(cfg, capsys, monkeypatch):
+    monkeypatch.setattr(finder, "fetch", lambda *a, **k: ([], None))
+    monkeypatch.setattr(finder, "from_feed", lambda *a: [dict(company="Acme\x1b]0;x\x07", title="Intern\r", places=[], url="https://x.example/1", posted_at=1)])
+    assert cli.main(["find"]) == 0
+    assert capsys.readouterr().out.startswith("  Acme ]0;x | Intern | | https://x.example/1\n")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sends a Unix signal")
 def test_start_and_stop(cfg, site):
     """Really start it, load the page, press Ctrl+C the way a terminal does."""
     with socket.socket() as s:
@@ -414,7 +500,7 @@ def test_start_and_stop(cfg, site):
     write("settings.yaml", yaml.safe_dump({**cfg.settings, "port": port, "feed_url": site.base + "/feed.json"}))
     site.pages["feed.json"] = "[]"
     p = subprocess.Popen([sys.executable, "-m", "applybot.cli", "run"], text=True, start_new_session=True,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "APPLYBOT_HEADLESS": "1"})
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "APPLYBOT_HEADLESS": "1", "PYTHONFAULTHANDLER": "1"})
     try:
         said = ""
         while "Ctrl+C" not in said:
@@ -424,10 +510,82 @@ def test_start_and_stop(cfg, site):
         assert cli.taken(port)
         time.sleep(1)
         os.killpg(p.pid, signal.SIGINT)
-        said += p.communicate(timeout=20)[0]
+        try:
+            said += p.communicate(timeout=20)[0]
+        except subprocess.TimeoutExpired:  # seen once in a thousand starts. This makes it say where it hangs
+            p.send_signal(signal.SIGABRT)
+            pytest.fail(said + p.communicate(timeout=20)[0])
     finally:
         p.poll() is None and p.kill()
     assert p.returncode == 0 and "Traceback" not in said and "Stopped." in said, said
+    key = re.search(rf"http://127\.0\.0\.1:{port}/\?key=(\S+)", said)[1]
+    log = (cfg.home / "applybot.log").read_text(encoding="utf-8")
+    assert " started: applybot " in log and " stopped: KeyboardInterrupt" in log and key not in log
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sends a Unix signal")
+def test_stopping_does_not_wait_forever_for_a_browser_that_hangs(cfg, site):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        write("settings.yaml", yaml.safe_dump({**cfg.settings, "port": s.getsockname()[1], "feed_url": site.base + "/feed.json"}))
+    p = subprocess.Popen([sys.executable, "-c", "from applybot import cli; cli.LEAVE = 1; cli.main(['run'])"], text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "APPLYBOT_HEADLESS": "1"})
+    helpers = []
+    try:
+        while "Ctrl+C" not in p.stdout.readline():
+            assert p.poll() is None
+        time.sleep(2)
+        helpers = [int(pid) for pid in subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()]
+        assert helpers
+        [os.kill(pid, signal.SIGSTOP) for pid in helpers]
+        p.send_signal(signal.SIGINT)
+        assert p.wait(timeout=15) == 0
+    finally:
+        [os.kill(pid, signal.SIGKILL) for pid in helpers]
+        p.kill()
+    assert "Stopped." in p.stdout.read()
+
+
+def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeypatch, capsys):
+    with socket.socket() as one, socket.socket() as two:
+        one.bind(("127.0.0.1", 0)), two.bind(("127.0.0.1", 0))
+        port, second = one.getsockname()[1], two.getsockname()[1]
+    opened, cfg.settings["port"] = [], port
+    cfg.settings.update(feed_url="", watch_feed_boards=False)  # the search goes on after the test, and must find nothing
+    monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(**{**vars(sys), "platform": "darwin"}))  # Playwright asks sys too
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    monkeypatch.setattr(cli, "look_once", lambda *_: threading.Event().wait())  # or its thread later looks for real
+    monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
+    for _ in range(2):  # the second time without a window
+        with pytest.raises(KeyboardInterrupt):
+            cli._run(cfg, store)
+        monkeypatch.setenv("APPLYBOT_HEADLESS", "1")
+        cfg.settings["port"] = second
+    key = store.meta("page_token")
+    assert len(opened) == 1 and key not in opened[0] and f"http://127.0.0.1:{port}/?key={key}" in capsys.readouterr().out
+
+    def status():
+        page = http.client.HTTPConnection("127.0.0.1", port)
+        page.request("GET", opened[0].split(str(port))[1])
+        return page.getresponse().status
+    assert (status(), status()) == (302, 401)
+
+
+def test_on_linux_no_key_is_in_a_command_that_other_accounts_can_see(cfg, store, monkeypatch, capsys):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        cfg.settings["port"] = s.getsockname()[1]
+    opened = []
+    monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(**{**vars(sys), "platform": "linux"}))  # Playwright asks sys too
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    monkeypatch.setattr(cli, "look_once", lambda *_: threading.Event().wait())  # or its thread later looks for real
+    monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        cli._run(cfg, store)
+    assert opened == [f"http://127.0.0.1:{cfg.settings['port']}/"]
+    assert f"{opened[0]}?key={store.meta('page_token')}" in capsys.readouterr().out
 
 
 # -- the questions init asks -----------------------------------------------------
@@ -581,9 +739,10 @@ def test_check_points_out_a_value_cut_off_by_a_comment(cfg):
 
 def test_the_examples_in_the_answers_file_work_as_they_are(cfg):
     path = cfg.home / "answers.yaml"
-    path.write_text(path.read_text(encoding="utf-8").replace('# - match: "relat', '- match: "relat', 1).replace('#   answer: "No"', '  answer: "No"', 1),
-                    encoding="utf-8")
-    assert [a["answer"] for a in config.load().answers] == ["No"]
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(line.removeprefix("# ") if line.startswith(("# - match: '", '#   answer: "No"')) or "works for me" in line
+                              else line for line in lines), encoding="utf-8")
+    assert [a["answer"] for a in config.load().answers] == ["The rate in the posting works for me.", "No", "No"]
 
 
 def test_init_without_anyone_to_answer_still_makes_the_files(tmp_path, monkeypatch):

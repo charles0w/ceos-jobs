@@ -1,67 +1,18 @@
 """Behaviour seen on real Greenhouse and Ashby forms, and what the worker does when things go wrong."""
 import json
 import os
+import re
 
 import pytest
 
+from conftest import approve, force, visitor
+from pages import BUTTON, HEAD, NAME, RESUME, SEARCH, SINGLE, field, lookup
 from applybot import config, form
 from applybot.answers import missing
-from applybot.store import file_hash, plan_hash
-from applybot.worker import MAYBE_SENT, Worker, refresh_waiting
-
-HEAD = """<!doctype html><title>Form</title><style>[hidden]{display:none}</style>
-<script>
-const $ = id => document.getElementById(id);
-const post = (path, data) => fetch(path, {method: 'POST', body: JSON.stringify(data)});
-const values = () => Object.fromEntries([...document.querySelectorAll('input[id],select[id],textarea[id]')]
-  .map(e => [e.id, e.type === 'file' ? (e.files[0] || {}).name : e.type === 'checkbox' ? e.checked : e.value]));
-const done = () => { document.body.innerHTML = '<h1>Thank you for applying</h1>'; };
-let send = async () => { await post('/submitted', values()); done(); };
-</script>"""
-NAME = """<div class="field"><label for="first_name">First Name*</label><input id="first_name"></div>"""
-RESUME = """<div class="field" role="group" aria-labelledby="rl" id="rbox"><div id="rl">Resume/CV*</div><input type="file" id="resume"></div>
-<script>$('resume').onchange = e => { const s = document.createElement('p'); s.textContent = e.target.files[0].name; $('rbox').after(s); }</script>"""
-BUTTON = """<button type="button" id="go" onclick="send()">Submit application</button>"""
-
-
-def field(label, control):
-    return f'<div class="field"><label for="{control.split(chr(34))[1]}">{label}</label>{control}</div>'
-
-
-@pytest.fixture
-def worker(cfg, store):
-    with Worker(cfg, store, headless=True) as w:
-        yield w
-
-
-@pytest.fixture
-def try_form(worker, store, add, site):
-    """Prepare a page, fill in what you would answer, approve, submit. Returns the job and what was sent."""
-    def run(html, ats="greenhouse", step=worker.submit, **answers):
-        site.pages["page.html"] = HEAD + html
-        job_id = add(f"page.html?{len(store.list('new', 'yours', 'check', 'submitted', 'failed'))}", ats)
-        worker.prepare(store.get(job_id))
-        run.prepared = store.get(job_id)
-        assert site.received == run.already, "something was sent before approval"
-        if run.prepared["status"] in ("ready", "questions"):
-            approve(store, job_id, **answers)
-            step(store.get(job_id))
-            run.already = list(site.received)
-        return store.get(job_id)
-    run.already = []
-    run.sent = lambda: [r for r in site.received if "op" not in r]
-    return run
-
-
-def approve(store, job_id, **by_label):
-    job = store.get(job_id)
-    for a in job["answers"]:
-        if a["label"] in by_label:
-            a["value"], a["source"] = by_label[a["label"]], "you"
-        if not a["value"]:
-            a["source"] = "cleared"  # as the review page does
-    store.move(job_id, "approved", answers=job["answers"], approved_hash=plan_hash(job["answers"], file_hash(job["resume"])))
-
+from applybot.store import MAYBE_SENT, file_hash, plan_hash
+from applybot.plan import refresh_waiting
+from applybot.web import create
+from applybot.worker import Worker
 
 # -- reading -------------------------------------------------------------------
 
@@ -172,10 +123,35 @@ def test_only_a_clear_match_is_picked(texts, value, whole, hit):
     assert form._match(texts, value, whole) == hit
 
 
-def test_required_cover_letter_file_goes_to_you(try_form):
-    job = try_form(NAME + RESUME + '<div class="field" role="group" aria-labelledby="cl"><div id="cl">Cover Letter*</div>'
-                   '<input type="file" id="cover"></div>' + BUTTON)
-    assert job["status"] == "yours" and "Cover Letter" in job["note"]
+COVER = """<div class="field" role="group" aria-labelledby="cl"><div id="cl">Cover Letter*</div><input type="file" id="cover"></div>"""
+
+
+@pytest.mark.parametrize("ats, left", [("greenhouse", "Add the file (Cover Letter), press submit"),
+                                       ("lever", "Add the file (Cover Letter), solve the CAPTCHA, press submit")])
+def test_a_form_that_wants_another_file_is_filled_in_and_left_to_you(try_form, worker, ats, left):
+    job = try_form(NAME + RESUME + COVER + BUTTON, ats)
+    assert try_form.prepared["status"] == "ready"
+    assert job["status"] == "yours" and left in job["note"] and not try_form.sent()
+    assert worker.open_pages[job["id"]].locator("#first_name").input_value() == "Sam"
+
+
+WHY = """<div class="field"><label for="why">Why %s?</label><textarea id="why"></textarea></div>"""
+
+
+@pytest.mark.parametrize("now", [WHY % "this team", (WHY % "us") + (WHY % "us").replace('"why"', '"why2"')])
+def test_text_you_typed_outlives_its_question(worker, store, add, site, cfg, now):
+    site.pages["page.html"] = HEAD + NAME + RESUME + (WHY % "us") + BUTTON
+    job_id = add("page.html", "greenhouse")
+    worker.prepare(store.get(job_id))
+    approve(store, job_id, **{"Why us?": "Because I love maps."})
+    site.pages["page.html"] = HEAD + NAME + RESUME + now + BUTTON
+    for _ in range(3):  # sent back, read again, and once more later
+        worker.step()
+    job = store.get(job_id)
+    assert not any(a["value"] == "Because I love maps." for a in job["answers"])
+    assert job["unused"] == [{"label": "Why us?", "value": "Because I love maps."}]
+    client = visitor(create(cfg, store), store, base := f"http://localhost:{cfg.settings['port']}")
+    assert "Because I love maps." in client.get(f"/job/{job_id}", base_url=base).get_data(as_text=True)
 
 
 # -- filling and submitting ------------------------------------------------------
@@ -197,12 +173,14 @@ send = async () => { if (open) { document.body.append("We're updating your appli
   await post('/submitted', values()); done(); };</script>"""
 
 
+@pytest.mark.real_waits
 def test_answers_are_stored_only_after_approval_and_before_submit(try_form, site):
     job = try_form(RESUME + NAME + BUTTON + AUTOSAVE, "ashby")  # try_form checks nothing was sent before approval
     assert job["status"] == "submitted" and site.received[0] == {"op": "save", "id": "first_name", "value": "Sam"}
     assert "op" not in site.received[-1]
 
 
+@pytest.mark.real_waits
 def test_an_answer_the_site_could_not_store_stops_the_submit(try_form, worker, site, monkeypatch):
     real = worker._submitting_page
 
@@ -213,6 +191,33 @@ def test_an_answer_the_site_could_not_store_stops_the_submit(try_form, worker, s
     monkeypatch.setattr(worker, "_submitting_page", failing_page)
     job = try_form(RESUME + NAME + BUTTON + AUTOSAVE, "ashby")
     assert job["status"] == "yours" and "could not save" in job["note"] and try_form.sent() == []
+
+
+UPLOAD = "<script>$('resume').addEventListener('change', () => post('/ApiCreateFileUploadHandle', {op: 'upload'}));</script>"
+NOT_STORED = "the site did not store"
+
+
+@pytest.fixture
+def storing_site(monkeypatch):
+    """Our local pages count as a site that stores every answer as it is typed."""
+    monkeypatch.setattr(form, "STORES", re.compile(r"127\.0\.0\.1"))
+
+
+@pytest.mark.real_waits
+@pytest.mark.parametrize("page, status", [(UPLOAD + AUTOSAVE, "submitted"), (UPLOAD, "yours"), (AUTOSAVE, "yours")],
+                         ids=["stores everything", "stores the file only", "stores the text only"])
+def test_a_site_that_should_store_answers_and_does_not_is_an_error(try_form, storing_site, page, status):
+    """Ashby sends only the name of the saved form at the end, so an answer it did not store would be missing."""
+    job = try_form(RESUME + NAME + BUTTON + page, "ashby")
+    assert job["status"] == status and len(try_form.sent()) == (status == "submitted")
+    assert (NOT_STORED in job["note"]) == (status == "yours")
+    if "ApiSetFormValue" not in page:
+        assert NOT_STORED in try_form.prepared["note"]  # and you hear about it before you approve
+
+
+def test_a_form_without_an_answer_to_store_is_fine(try_form, storing_site):
+    try_form(field("Nickname", '<input id="nick">') + BUTTON, "ashby", step=lambda job: None)
+    assert (try_form.prepared["status"], try_form.prepared["note"]) == ("ready", "")
 
 
 BLOCKED = """send = async () => { await post('/submitted', values()); document.body.innerHTML = '<div class="%s">%s</div>'; };"""
@@ -228,7 +233,7 @@ BLOCKED = """send = async () => { await post('/submitted', values()); document.b
 ])
 def test_how_the_answer_of_the_site_is_understood(try_form, monkeypatch, box, words, status):
     real = form.press_submit
-    monkeypatch.setattr(form, "press_submit", lambda *a: real(*a, wait_ms=2000))
+    monkeypatch.setattr(form, "press_submit", lambda *a: real(*a, wait_ms=1000))
     job = try_form(f"{NAME}{RESUME}{BUTTON}<script>{BLOCKED % (box, words)}</script>", "ashby")
     assert job["status"] == status and len(try_form.sent()) == 1
     if "could not" in words:
@@ -249,7 +254,8 @@ def test_answer_flagged_while_filling_is_not_submitted(try_form):
 
 @pytest.mark.parametrize("trap", ["<script>$('go').disabled = true</script>",
                                   '<div style="position:fixed;inset:0;z-index:9">We use cookies</div>'])
-def test_button_that_cannot_be_pressed(try_form, trap):
+def test_button_that_cannot_be_pressed(try_form, trap, monkeypatch):
+    monkeypatch.setattr(form, "PRESS", 1000)
     job = try_form(NAME + RESUME + BUTTON + trap)
     assert job["status"] == "yours" and "cannot be pressed" in job["note"] and try_form.sent() == []
 
@@ -279,18 +285,6 @@ def test_same_label_twice(try_form):
 
 # -- exactly what was approved -------------------------------------------------------
 
-SINGLE = """<div class="field"><label id="ml" for="m">Pick one*</label><div class="select__control">
-<span id="one" class="select__single-value"></span><input id="m" role="combobox" aria-labelledby="ml"></div></div>
-<script>let picked = '';
-$('m').onclick = () => { shut(); const menu = document.createElement('div'); menu.className = 'menu';
-  for (const t of %s) { const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = t; menu.append(o);
-    o.onclick = () => { picked = t; shut(); $('one').textContent = t; }; }
-  document.body.append(menu); };
-const shut = () => document.querySelectorAll('.menu').forEach(m => m.remove());
-document.addEventListener('keydown', e => e.key === 'Escape' && shut());
-send = async () => { await post('/submitted', {picked}); done(); };</script>"""
-
-
 @pytest.mark.parametrize("options, wanted", [
     (["C", "C++", "C#"], "C#"), (["Below 3.0", "< 3.0", "> 3.0"], "> 3.0"), (["<5", "5+"], "5+"), (["-1", "1"], "1"),
 ])
@@ -305,33 +299,21 @@ def test_a_preselected_choice_that_only_looks_alike_is_replaced(try_form):
     assert job["status"] == "submitted" and try_form.sent()[0]["s"] == "> 3.0"
 
 
-SEARCH = """<div class="field"><label for="m">Location</label><input id="m" role="combobox"></div><script>
-const shut = () => document.querySelectorAll('.menu').forEach(m => m.remove());
-const draw = list => { shut(); const menu = document.createElement('div'); menu.className = 'menu';
-  for (const t of list) { const o = document.createElement('div'); o.setAttribute('role', 'option'); o.innerText = t;
-    o.onclick = () => { $('m').value = t.split('\\n')[0]; shut(); }; menu.append(o); } document.body.append(menu); };
-let later; $('m').oninput = () => { clearTimeout(later); if ($('m').value.length < 3) return;
-  draw(%s); later = setTimeout(() => draw(%s), 700); };
-document.addEventListener('keydown', e => e.key === 'Escape' && shut());</script>"""
 HEIGHTS, CALIFORNIA = "Berkeley Heights, New Jersey, United States", "Berkeley, California, United States"
 
 
 @pytest.mark.parametrize("first, then, wanted, sent", [
-    ([HEIGHTS], [HEIGHTS, CALIFORNIA], "Berkeley", CALIFORNIA),                       # suggestions still loading
-    ([CALIFORNIA], ["Berkeley, Missouri, United States", CALIFORNIA], "Berkeley", None),  # more than one fits
+    # Better suggestions still on their way:
+    pytest.param([HEIGHTS], [HEIGHTS, CALIFORNIA], "Berkeley", CALIFORNIA, marks=pytest.mark.real_waits),
+    pytest.param([HEIGHTS], [HEIGHTS, CALIFORNIA], "Berkeley, California", CALIFORNIA, marks=pytest.mark.real_waits),
+    # And one more that fits as well:
+    pytest.param([CALIFORNIA], ["Berkeley, Missouri, United States", CALIFORNIA], "Berkeley", None, marks=pytest.mark.real_waits),
     ([HEIGHTS], [HEIGHTS], "Berkeley", None),
-    ([HEIGHTS], [HEIGHTS, CALIFORNIA], "Berkeley, California", CALIFORNIA),
 ])
 def test_search_box_waits_and_picks_the_right_place(try_form, first, then, wanted, sent):
     job = try_form(NAME + RESUME + SEARCH % (json.dumps(first), json.dumps(then)) + BUTTON, Location=wanted)
     assert [s["m"] for s in try_form.sent()] == ([sent] if sent else [])
     assert job["status"] == ("submitted" if sent else "yours")
-
-
-def lookup(label, *offered):
-    """A box that offers whatever contains the typed words."""
-    return (SEARCH % ("found()", "found()")).replace("Location", label).replace(
-        "<script>", f"<script>const found = () => {json.dumps(offered)}.filter(o => o.toLowerCase().includes($('m').value.toLowerCase()));")
 
 
 BERKELEY = "University of California, Berkeley"
@@ -418,12 +400,18 @@ def test_a_box_for_numbers(try_form):
     assert (try_form.sent()[0]["gpa"], try_form.sent()[0]["m"]) == ("3.8", "3")
 
 
+TWO_BUTTONS = """<fieldset data-field-path="us"><label class="ashby-application-form-question-title">Are you legally authorized to work in the
+United States?</label><div role="group"><button type="button">Yes</button><button type="button">No</button><input type="checkbox" style="opacity:0"></div></fieldset>
+<script>document.querySelectorAll('[role=group] button').forEach(b => { b.onclick = () => b.setAttribute('aria-pressed', 'true'); });</script>"""
+
+
 def test_an_unknown_school_does_not_leave_its_list_over_the_next_question(try_form):
     """Greenhouse opens the whole list again when the box is emptied."""
     page = NAME + RESUME + lookup("School*", "Elsewhere").replace("if ($('m').value.length < 3) return;", "") \
-        + '<style>.menu { position: fixed; inset: 0; background: white; }</style>' + field("GPA", '<input id="gpa">') + BUTTON
+        + "<style>.menu { position: fixed; inset: 0; background: white; } #m { position: relative; z-index: 1; }</style>" + TWO_BUTTONS + BUTTON
     try_form(page, step=lambda job: None)
-    assert try_form.prepared["answers"][3]["value"] == "3.8" and "GPA" not in try_form.prepared["note"]
+    school, authorized = try_form.prepared["answers"][2:]
+    assert school["value"] is None and authorized["value"] == "Yes" and "authorized" not in try_form.prepared["note"]
 
 
 YEARS = """<div class="field"><label for="a">Start date year</label><select id="a"></select></div>
@@ -465,11 +453,12 @@ def test_two_groups_in_one_box(try_form, worker, store):
                    + BUTTON, step=lambda job: None)
     for a, value in zip(job["answers"][2:], ("Yes", "No"), strict=True):
         a["value"] = value
-    store.move(job["id"], "approved", answers=job["answers"], approved_hash=plan_hash(job["answers"], file_hash(job["resume"])))
+    force(store, job["id"], "approved", answers=job["answers"], approved_hash=plan_hash(job["answers"], file_hash(job["resume"]), job["key"]))
     assert worker.submit(store.get(job["id"])) == "submitted"
     assert try_form.sent() == [{"a1": True, "a2": False, "b1": False, "b2": True}]
 
 
+@pytest.mark.real_waits
 @pytest.mark.parametrize("delay", [300, 500, 600, 700, 900])
 def test_values_the_page_changes_late_are_not_submitted(try_form, delay):
     """A form that reads the résumé and fills in boxes a moment later."""
@@ -548,15 +537,16 @@ def test_questions_that_differ_only_in_punctuation_stay_apart(try_form):
 def test_two_answers_under_one_key_are_never_sent(try_form, worker, store):
     def tamper(job):
         answers = job["answers"] + [dict(job["answers"][0], label="First-Name", value="Eve")]
-        store.move(job["id"], "approved", answers=answers, approved_hash=plan_hash(answers, file_hash(job["resume"])))
+        force(store, job["id"], "approved", answers=answers, approved_hash=plan_hash(answers, file_hash(job["resume"]), job["key"]))
         assert worker.submit(store.get(job["id"])) == "new"
     assert try_form(NAME + RESUME + BUTTON, step=tamper)["status"] == "new" and try_form.sent() == []
 
 
-def test_a_job_that_may_have_been_sent_keeps_saying_so(try_form, worker, store):
+def test_a_job_that_may_have_been_sent_keeps_saying_so(try_form, worker, store, monkeypatch):
     def broken(job):
-        store.move(job["id"], "approved", note=MAYBE_SENT)
-        assert worker.submit({**store.get(job["id"]), "apply_url": "http://127.0.0.1:1/"}) == "failed"
+        force(store, job["id"], "approved", note=MAYBE_SENT)
+        monkeypatch.setattr(form, "read", lambda *_: 1 / 0)
+        assert worker.submit(store.get(job["id"])) == "failed"
     assert MAYBE_SENT in try_form(NAME + RESUME + BUTTON, step=broken)["note"]
 
 
@@ -565,7 +555,7 @@ def test_a_job_that_may_have_been_sent_keeps_saying_so(try_form, worker, store):
 @pytest.fixture
 def quick(monkeypatch):
     real = form.press_submit
-    monkeypatch.setattr(form, "press_submit", lambda *a: real(*a, wait_ms=2500))
+    monkeypatch.setattr(form, "press_submit", lambda *a: real(*a, wait_ms=1000))
 
 
 @pytest.mark.parametrize("posting", ["Thank you for your interest in Acme.", "Thank you for your application!",
@@ -655,7 +645,7 @@ def test_two_workers_press_once(try_form, store, worker, monkeypatch):
     """The step from approved to submitting can be won by one side only."""
     def submit(job):
         real = form.challenged
-        monkeypatch.setattr(form, "challenged", lambda page: store.move(job["id"], "submitting", only_from=("approved",)) and False or real(page))
+        monkeypatch.setattr(form, "challenged", lambda page: force(store, job["id"], "submitting") and False or real(page))
         assert worker.submit(job) == "skipped"
     try_form(NAME + RESUME + BUTTON, step=submit)
     assert try_form.sent() == []

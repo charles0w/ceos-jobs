@@ -12,6 +12,12 @@ AUTO = {"greenhouse", "ashby"}
 # Systems where the bot fills what it can and leaves the window open for you to submit.
 # Lever shows a CAPTCHA on submit, which the bot never tries to solve.
 ASSISTED = {"lever"}
+
+
+def can_fill(ats: str, board: str | None) -> bool:
+    return bool(board) and ats in AUTO | ASSISTED
+
+
 # Query parameters that say where a click came from, not which job it is.
 TRACKING = re.compile(r"(utm_\w+|ref|src|source|gh_src|fbclid|gclid|lever-source.*|lever-origin)=", re.I)
 
@@ -61,7 +67,7 @@ def parse(url: str) -> Link:
     except ValueError:
         host = ""
     if not host or parts.scheme.lower() not in ("http", "https"):
-        raise ValueError(f"not a web link: {url!r}")
+        raise ValueError(f"not a web link: {url!r}. Copy the whole link, starting with https://")
     query = parse_qs(parts.query)
     given = lambda name, form: next((v.strip() for v in query.get(name, []) if re.fullmatch(form, v.strip())), None)
     on = lambda site: host == site or host.endswith("." + site)  # "clever.co" is not "lever.co"
