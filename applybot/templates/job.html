@@ -28,7 +28,7 @@
     {% else %}<input type="{{ input_type(a) }}" id="a{{ i }}" name="a{{ i }}" value="{{ a.value or '' }}" {% if most %}aria-describedby="m{{ i }}"{% endif %} {% if a.offers %}list="l{{ i }}"{% endif %}>{% endif %}
     {% if a.kind == "textarea" and earlier and not a.value %}<details class="earlier"><summary>Your earlier answers ({{ earlier|length }})</summary>
       {% for e in earlier %}<div class="q"><div class="t">{{ e.company }}: {{ e.question }}</div>
-        {% if e.names %}<p class="warn">This text names {{ e.company }}. Change that before you use it here.</p>{% endif %}
+        {% if e.names %}<p class="warn">This text names {{ e.names }}. Change that before you use it here.</p>{% endif %}
         <div class="answer">{{ e.text }}</div><button type="button" class="use" data-box="a{{ i }}">Put this in the box</button></div>{% endfor %}</details>{% endif %}
     {% if a.offers %}<datalist id="l{{ i }}">{% for o in a.offers %}<option value="{{ o }}"></option>{% endfor %}</datalist>{% endif %}
     {% if a.tried and not a.value %}<p class="warn">The site does not take "{{ a.tried }}".{% if a.offers %} It offers: {{ a.offers|join("; ") }}{% endif %}</p>
@@ -56,6 +56,8 @@
 {% if lost %}<section id="lost"><h2 class="warn">Not saved. Copy what you still need:</h2>
   {% for label, text in lost %}<div class="q"><div class="t">{{ label }}</div><div class="answer">{{ text }}</div></div>{% endfor %}</section>
 <div class="note warn" id="moved" role="alert" hidden>This application changed again. Copy what you need from here, then <a href="{{ url_for('job', job_id=job.id) }}">open it</a>.</div>{% endif %}
+{% if job.unused and editable %}<section><h2 class="warn">The form changed. It no longer has the question you wrote this for:</h2>
+  {% for a in job.unused %}<div class="q"><div class="t">{{ a.label }}</div><div class="answer">{{ a.value }}</div></div>{% endfor %}</section>{% endif %}
 {% if alike and editable %}<div class="note warn">{{ alike }}</div>{% endif %}
 {% if job.note %}<div class="note warn">{{ job.note }}</div>{% endif %}
 {% if previous %}<div class="note">You already applied to {{ job.company }} or approved a role there:

@@ -151,6 +151,20 @@ def test_forms_read_again_do_not_use_up_the_day(worker, cfg, store, found):
     assert [worker.step() for _ in range(3)] == ["questions"] * 3 and store.get(fresh)["status"] == "questions"
 
 
+def test_new_postings_do_not_wait_for_the_backlog(worker, cfg, store, found):
+    cfg.settings["max_prepared_per_day"] = 5
+    for n in range(4):
+        found(f"greenhouse.html?old{n}", 30 + n)
+    assert [worker.step() for _ in range(4)] == ["questions"] * 3 + [None]
+    client = visitor(create(cfg, store), store, base := f"http://localhost:{cfg.settings['port']}")
+    assert "New postings are still read today" in client.get("/", base_url=base).get_data(as_text=True)
+    for n in range(3):
+        found(f"greenhouse.html?new{n}", 1)
+    assert [worker.step() for _ in range(3)] == ["questions"] * 2 + [None]
+    assert "The rest are read after midnight" in client.get("/", base_url=base).get_data(as_text=True)
+    assert len(store.list("new")) == 2  # one of each
+
+
 def run_until(worker, monkeypatch, steps):
     """The loop of `run`, with the results of its steps given, until Ctrl+C. Returns how long it waited after each."""
     waits, told, steps = [], [], iter(steps)

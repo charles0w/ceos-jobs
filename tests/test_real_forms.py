@@ -5,12 +5,13 @@ import re
 
 import pytest
 
-from conftest import approve, force
-from pages import BUTTON, NAME, RESUME, SEARCH, SINGLE, field, lookup
+from conftest import approve, force, visitor
+from pages import BUTTON, HEAD, NAME, RESUME, SEARCH, SINGLE, field, lookup
 from applybot import config, form
 from applybot.answers import missing
 from applybot.store import MAYBE_SENT, file_hash, plan_hash
 from applybot.plan import refresh_waiting
+from applybot.web import create
 from applybot.worker import Worker
 
 # -- reading -------------------------------------------------------------------
@@ -132,6 +133,25 @@ def test_a_form_that_wants_another_file_is_filled_in_and_left_to_you(try_form, w
     assert try_form.prepared["status"] == "ready"
     assert job["status"] == "yours" and left in job["note"] and not try_form.sent()
     assert worker.open_pages[job["id"]].locator("#first_name").input_value() == "Sam"
+
+
+WHY = """<div class="field"><label for="why">Why %s?</label><textarea id="why"></textarea></div>"""
+
+
+@pytest.mark.parametrize("now", [WHY % "this team", (WHY % "us") + (WHY % "us").replace('"why"', '"why2"')])
+def test_text_you_typed_outlives_its_question(worker, store, add, site, cfg, now):
+    site.pages["page.html"] = HEAD + NAME + RESUME + (WHY % "us") + BUTTON
+    job_id = add("page.html", "greenhouse")
+    worker.prepare(store.get(job_id))
+    approve(store, job_id, **{"Why us?": "Because I love maps."})
+    site.pages["page.html"] = HEAD + NAME + RESUME + now + BUTTON
+    for _ in range(3):  # sent back, read again, and once more later
+        worker.step()
+    job = store.get(job_id)
+    assert not any(a["value"] == "Because I love maps." for a in job["answers"])
+    assert job["unused"] == [{"label": "Why us?", "value": "Because I love maps."}]
+    client = visitor(create(cfg, store), store, base := f"http://localhost:{cfg.settings['port']}")
+    assert "Because I love maps." in client.get(f"/job/{job_id}", base_url=base).get_data(as_text=True)
 
 
 # -- filling and submitting ------------------------------------------------------

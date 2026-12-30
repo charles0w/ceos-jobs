@@ -21,7 +21,7 @@ from . import finder, links, log, postings
 from .answers import LONGEST, accept, as_list, files_to_add, missing, norm
 from .config import Config
 from .names import same_company
-from .plan import refresh_waiting
+from .plan import may_read, refresh_waiting
 from .store import BY_HAND, MAYBE_SENT, STATUS, Store, file_hash, midnight
 
 EDITABLE = ("ready", "questions")
@@ -265,8 +265,10 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
         lost, choices = put_back(item) if keep_typing else ([], {})
         numbered = list(enumerate(item["answers"]))
         need = {i for i, a in numbered if missing([a])}
-        earlier = [dict(e, names=not same_company(e["company"], item["company"]) and names_company(e["text"], e["company"]))
-                   for e in store.earlier(job_id)] if item["status"] in EDITABLE else []
+        earlier = store.earlier(job_id) if item["status"] in EDITABLE else []
+        others = {c for e in earlier for c in e["companies"] if not same_company(c, item["company"])}
+        for e in earlier:  # the text may have been written for yet another company than it was last used for
+            e["names"] = " and ".join(sorted(c for c in others if names_company(e["text"], c)))
         shots = [n for n in ("preview", "after") if (cfg.home / "screenshots" / f"{job_id}-{n}.png").exists()]
         return page("job.html", code, token=token, job=item, problem=problem, shots=shots, limit=limit,
                     input_type=input_type, memorable=memorable(item["answers"]), editable=item["status"] in EDITABLE,
@@ -287,8 +289,11 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
                     for ats in store.failing_sites()]
         if counts.get("approved") and store.count_since("submitted_at", today) >= s["max_submitted_per_day"]:
             waiting.append(f"Daily limit reached ({s['max_submitted_per_day']} sent). Approved applications go out after midnight.")
-        if counts.get("new") and store.count_since("prepared_at", today) >= s["max_prepared_per_day"]:
-            waiting.append(f"Daily limit reached ({s['max_prepared_per_day']} forms read). The rest are read after midnight. To have one read "
+        read, limit = store.count_since("prepared_at", today), s["max_prepared_per_day"]
+        if (job := store.next("new")) and not may_read(job, read, limit):
+            waiting.append(f"Daily limit reached ({read} forms read). " + (
+                           "The rest are read after midnight." if read >= limit else
+                           "New postings are still read today, older ones after midnight.") + " To have one read "
                            'now, open it under "Waiting to be read" and press "Read this form next", or paste its link.')
 
         def group(name: str, *statuses: str, most: int = 200, also: list[dict] | tuple = ()):

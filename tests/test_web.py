@@ -1158,6 +1158,8 @@ def test_an_earlier_answer_that_names_the_other_company(web, put, company, text,
     put("submitted", [dict(q("Why us", "textarea", text), source="you")], company=company)
     assert (f"This text names {company}" in web.text(f"/job/{put()}")) == warned
     assert "This text names" not in web.text(f"/job/{put(company=company)}")
+    put("submitted", [dict(q("Why us", "textarea", text), source="you")], company="Hooli")  # sent there unchanged
+    assert (f"This text names {company}" in web.text(f"/job/{put()}")) == warned
 
 
 def test_an_earlier_answer_goes_in_the_box_and_is_not_saved(live, put, store):

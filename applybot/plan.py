@@ -4,12 +4,15 @@ No browser here. worker.py reads and fills the form, web.py shows and changes th
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter
 from pathlib import Path
 
 from .answers import Field, Resolver, accept, as_date, as_list, drop_job_dates, missing, norm
 from .config import Config
 from .store import Store, bytes_hash, still
+
+FRESH = 2 * 86400  # how long a posting counts as new
 
 
 def resolve(cfg: Config, store: Store, job: dict, fields) -> list[dict]:
@@ -37,6 +40,23 @@ def same_question(old: list[dict], new: list[dict]) -> dict[str, dict]:
     before, now = count(old), count(new)
     return {a["key"]: a for a in old if before[norm(a["label"])] == now[norm(a["label"])]
             and (before[norm(a["label"])] == 1 or a["kind"] != "checkbox")}
+
+
+def without_question(job: dict, answers: list[dict]) -> list[dict]:
+    """What you typed for questions that `answers` no longer has: the form changed, or cannot tell two apart now."""
+    said = lambda value: ", ".join(as_list(value))
+    there = {said(a["value"]) for a in answers} | {a.get("tried") for a in answers}
+    typed = [dict(label=a["label"], value=said(a["value"])) for a in job["answers"] if a["source"] == "you" and a["value"]]
+    return [a for a in [*job["unused"], *typed] if a["value"] not in there]
+
+
+def may_read(job: dict, read_today: int, limit: int) -> bool:
+    """Whether this form still gets its turn today. Some turns are kept for new postings, which older ones would
+    otherwise use up right after midnight."""
+    if job["source"] == "you" or job["note"] or job["answers"]:  # you asked for it, or it was read before
+        return True
+    fresh = (job["posted_at"] or job["found_at"]) > time.time() - FRESH
+    return read_today < (limit if fresh else limit - limit * 2 // 5)
 
 
 def _takes(a, was: dict) -> bool:

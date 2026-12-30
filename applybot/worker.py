@@ -15,7 +15,7 @@ from . import finder, form, links, log, postings
 from .answers import as_list, files_to_add, missing
 from .config import Config, ConfigError, browser_options, wants_headless
 from .guard import Guard, who_you_are
-from .plan import resolve, same_question
+from .plan import may_read, resolve, same_question, without_question
 from .store import BY_HAND, STATUS, Store, bytes_hash, file_hash, holds, midnight, still
 
 
@@ -242,7 +242,8 @@ class Worker:
             page.screenshot(path=self.shots / f"{job['id']}-preview.png", full_page=True)
             status = "questions" if missing(answers) else "ready"
             notes = [job["note"], "Preview: " + "; ".join(trouble) if trouble else ""]
-            self.store.move(job["id"], status, only_from=("new",), as_of=job["updated_at"], answers=answers, posting=posting, resume=str(resume),
+            self.store.move(job["id"], status, only_from=("new",), as_of=job["updated_at"], answers=answers,
+                            unused=without_question(job, answers), posting=posting, resume=str(resume),
                             resume_hash=file_hash(resume), prepared_at=job["prepared_at"] or time.time(),
                             note=" ".join(filter(None, notes)))
         except Unreachable as err:
@@ -409,7 +410,7 @@ class Worker:
         self._shot(page, job, "preview")
         status = "questions" if missing(answers) else "ready"
         self.store.move(job["id"], status, only_from=("approved",), as_of=job["updated_at"], answers=answers,
-                        note=still(job, "Not submitted: one of your answers brought up another "
+                        unused=without_question(job, answers), note=still(job, "Not submitted: one of your answers brought up another "
                                                              "question. Please review again."))
         return status
 
@@ -457,8 +458,7 @@ class Worker:
                 notify(f"{STATUS.get(result, 'Changed by you')}: {job['company']}, {job['title']}")  # a name in front could look like an option
             return result
         job = self.store.next("new", away)
-        if job and (job["source"] == "you" or job["note"] or job["answers"] or
-                    self.store.count_since("prepared_at", today) < s["max_prepared_per_day"]):
+        if job and may_read(job, self.store.count_since("prepared_at", today), s["max_prepared_per_day"]):
             result = self.prepare(job)
             if result != "later":
                 self._reached(job)

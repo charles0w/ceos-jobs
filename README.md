@@ -97,7 +97,9 @@ This opens the review page in your browser. Leave the terminal open, and press C
 2. **Answer what applybot could not**, and check the rest.
 3. **Approve or skip.** When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there.
 
-It reads 25 new forms a day, newest postings first, so the first weeks work through a backlog. To have one read sooner, open it under "Waiting to be read" and press "Read this form next". You can also paste links to jobs you found yourself, or run `uv run applybot add "<link>" ...`. Those are read first and don't count toward the 25. Jobs on other sites are folded away under "Apply by hand".
+It reads up to 25 new forms a day, newest postings first. Ten of the 25 are kept for postings under two days old, so that new jobs don't wait while the first weeks work through a backlog. To have one read sooner, open it under "Waiting to be read" and press "Read this form next". You can also paste links to jobs you found yourself, or run `uv run applybot add "<link>" ...`. Those are read first and don't count toward the 25. Jobs on other sites are folded away under "Apply by hand".
+
+**Use it on one computer.** Two would each keep their own list and could apply to the same job twice.
 
 **It finds jobs only while it runs and your computer is awake.** After the computer wakes up, it catches up within minutes. A Mac on power stays awake with this instead:
 
@@ -107,7 +109,7 @@ caffeinate -is uv run applybot run
 
 Trouble, such as no connection or a full disk, does not end it. It keeps trying, and the top of the list says what is wrong and since when.
 
-**The page needs a key**, so that other accounts on the same computer can't read or approve your applications. The key is in the link that the terminal shows. Your browser remembers it, so after the first time http://127.0.0.1:8765 works too. In another browser, open the link from the terminal again.
+**The page needs a key**, so that other accounts on the same computer can't read or approve your applications. The key is in the link that the terminal shows. Your browser remembers it, so after the first time http://127.0.0.1:8765 works too. In another browser, or the first time on Linux, open the link from the terminal. On a computer that others use too, close the page when you stop applybot.
 
 ## Settings
 

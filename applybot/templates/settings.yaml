@@ -27,7 +27,7 @@ watch:
 watch_minutes: 10
 
 # Limits.
-max_prepared_per_day: 25
+max_prepared_per_day: 25   # forms to read. Two in five are kept for postings under two days old
 max_submitted_per_day: 15
 
 # The browser. `chrome` is your installed Google Chrome; empty uses Playwright's Chromium.

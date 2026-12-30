@@ -220,7 +220,7 @@ def _run(cfg, store) -> None:
         # see it before the browser can use it, so there the first visit is with the link above.
         webbrowser.open(page + once if sys.platform in ("darwin", "win32") else page.removesuffix("?key="))
     if cfg.settings["watch_feed_boards"]:
-        print("The first round of job boards takes about five minutes.")
+        print("The first round of job boards takes about ten minutes.")
     if again := read_again_if_changed(cfg, store):
         print(f"Your profile or answers changed, so {again} waiting application{'s are' if again > 1 else ' is'} filled in again.")
     patience = threading.Timer(LEAVE, _leave)

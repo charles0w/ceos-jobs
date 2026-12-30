@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS feed_refused (key TEXT PRIMARY KEY);
 ALTER TABLE jobs ADD COLUMN posting TEXT NOT NULL DEFAULT '';
 """, """
 ALTER TABLE jobs ADD COLUMN site_failed INTEGER NOT NULL DEFAULT 0;
+""", """
+ALTER TABLE jobs ADD COLUMN unused TEXT NOT NULL DEFAULT '[]';
 """)
 # What the review page says about a job on any other site than those applybot fills in.
 BY_HAND = "This site is not supported yet. Open it and apply by hand."
@@ -220,7 +222,7 @@ class Store:
         if row is None:
             return None
         job = dict(row)
-        job["answers"] = json.loads(job["answers"])
+        job["answers"], job["unused"] = json.loads(job["answers"]), json.loads(job["unused"])
         return job
 
     def add(self, link, *, company: str | None, title: str | None, url: str, source: str,
@@ -301,8 +303,7 @@ class Store:
         return Permit(job["id"], _CLAIMED)
 
     def _update(self, job_id: int, only_from: tuple[str, ...], as_of: float | None, fields: dict) -> bool:
-        if "answers" in fields:
-            fields["answers"] = json.dumps(fields["answers"])
+        fields = {k: json.dumps(v) if k in ("answers", "unused") else v for k, v in fields.items()}
         # Never the same time twice, so `updated_at` works as a version number.
         sets = ",".join(f"{name}=?" for name in fields) + ", updated_at=MAX(?, updated_at + 0.00001)"
         where = f"id=? AND status IN ({','.join('?' * len(only_from))})"
@@ -348,7 +349,10 @@ class Store:
                 " FROM jobs, json_each(jobs.answers) AS a WHERE jobs.id != ? AND json_extract(a.value, '$.source') = 'you'"
                 " AND json_extract(a.value, '$.kind') IN ('text', 'textarea') AND length(json_extract(a.value, '$.value')) >= ?"
                 " ORDER BY jobs.updated_at DESC", (except_id, LONG)).fetchall()
-        return list({r["text"]: dict(r) for r in reversed(rows)}.values())[::-1][:most]
+        found: dict[str, dict] = {}
+        for r in rows:
+            found.setdefault(r["text"], dict(r, companies=set()))["companies"].add(r["company"])
+        return list(found.values())[:most]
 
     def saved(self) -> dict[str, str | list[str]]:
         with self.db() as db:
