@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from urllib.parse import parse_qsl, urlparse
+from urllib.parse import parse_qsl, unquote, urlparse
 
 # The bot check has nothing to check here. This stand-in exists only inside a rehearsal.
 BOT_CHECK = """(() => { const g = {ready: f => f && f(), execute: async () => 'rehearsal', render: () => 0,
@@ -56,6 +56,20 @@ def is_read(method: str, url: str, body: bytes) -> bool:
     return False
 
 
+def squeeze(text: str) -> str:
+    """Without what may be written differently: "(415) 555-0134" and "415+555.0134" are one phone number."""
+    return re.sub(r"[^\w@]", "", unquote(text).lower())
+
+
+def who_you_are(identity: dict) -> set[str]:
+    """What no address may carry before you approve."""
+    told = {k: str(v) for k, v in identity.items() if v}
+    first, last = told.get("first_name", ""), told.get("last_name", "")
+    texts = [first, last, first + last, last + first, *(told.get(k, "") for k in ("legal_name", "email", "street"))]
+    phone = re.sub(r"\D", "", told.get("phone", ""))[-10:]  # sites add and drop the country code
+    return {squeeze(t) for t in (*texts, phone)} - {""}
+
+
 class Guard:
     """Attach to a browser context before any page opens."""
 
@@ -64,7 +78,8 @@ class Guard:
         self.postings: list = []           # replies that hold an Ashby form
         self.forms: dict[str, dict] = {}   # those forms, with what has been filled in so far
         self.upload_name = ""
-        self.private: set[str] = set()     # your name, email and so on, in lower case
+        self.private: set[str] = set()     # your name, email and so on: see who_you_are()
+        self.opened: set[str] = set()      # the parts of the address we opened ourselves, before anything was typed
 
     def attach(self, context) -> None:
         context.add_init_script(PAGE_SETUP)
@@ -84,12 +99,15 @@ class Guard:
     def _handle(self, route) -> None:
         r = route.request
         body = r.post_data_buffer or b""
+        ours = r.is_navigation_request() and self._first_load(r)
+        if ours:
+            self.opened = {squeeze(part) for part in re.split(r"[/?&=]", r.url)}
         if re.search(r"recaptcha|hcaptcha", r.url):
             if r.resource_type == "script":
                 return route.fulfill(status=200, content_type="application/javascript", body=BOT_CHECK)
             return route.abort()
         if is_read(r.method, r.url, body) and not self._tells(r.url):
-            if r.is_navigation_request() and not self._first_load(r):
+            if r.is_navigation_request() and not ours:
                 return route.fulfill(status=200, content_type="text/html", body="<p>Rehearsal: the page moved on.</p>")
             return route.fallback()
         self.caught.append(dict(method=r.method, url=r.url, type=r.headers.get("content-type", ""),
@@ -101,8 +119,11 @@ class Guard:
                              headers=cors)
 
     def _tells(self, url: str) -> bool:
-        """An address can carry what was typed as well: /autosave?name=Sam."""
-        return any(v.strip().lower() in self.private for _, v in parse_qsl(urlparse(url).query))
+        """An address can carry what was typed as well: /autosave?name=Sam+Lee. A name counts only when it is all there is,
+        because "Lee University" is a search, and not when the company has it too: /job_app?for=lee."""
+        values = {squeeze(v) for _, v in parse_qsl(urlparse(url).query)} - self.opened
+        telling = [p for p in self.private if len(p) > 6 and re.search(r"[@\d]", p)]  # email, phone, street
+        return bool(values & self.private) or any(p in squeeze(url) for p in telling)
 
     def _reply(self, url: str, body: bytes) -> dict:
         """What the site itself would answer, so the page carries on as it would for real."""
