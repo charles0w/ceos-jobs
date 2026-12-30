@@ -28,6 +28,7 @@ from .answers import missing
 from .net import BadReply
 from .store import NewerFile, Store
 
+LEAVE = 10  # seconds that closing the browser may take when you stop
 # Everything that a bad connection or a surprising reply can raise.
 BAD_REPLY = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError)
 
@@ -179,6 +180,13 @@ def keep_working(worker) -> None:
         wait = min(wait * 2, 600)
 
 
+def _leave() -> None:
+    """Playwright waits half a minute for a browser that does not close, and for one that hangs, forever."""
+    log.say("stopped: the browser did not close")
+    print("\nStopped.")
+    os._exit(0)
+
+
 def _run(cfg, store) -> None:
     from werkzeug.serving import make_server
 
@@ -214,8 +222,16 @@ def _run(cfg, store) -> None:
         print("The first round of job boards takes about five minutes.")
     if again := read_again_if_changed(cfg, store):
         print(f"Your profile or answers changed, so {again} waiting application{'s are' if again > 1 else ' is'} filled in again.")
-    with worker:
-        keep_working(worker)
+    patience = threading.Timer(LEAVE, _leave)
+    patience.daemon = True
+    try:
+        with worker:
+            try:
+                keep_working(worker)
+            finally:
+                patience.start()
+    finally:
+        patience.cancel()
 
 
 def _init(source: Path | None) -> None:
