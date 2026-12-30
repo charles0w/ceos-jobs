@@ -76,7 +76,7 @@ This fills in a real form and presses the real button, but catches the applicati
 uv run applybot rehearse "link to a Greenhouse or Ashby job"
 ```
 
-To find such a link, run `uv run applybot find`. The jobs marked `*` are on a site applybot can fill in. If there are none this week, raise `max_age_days` in `settings.yaml` for a moment.
+To find such a link, run `uv run applybot find`. The jobs marked `*` are on a site applybot can fill in.
 
 Keep the quotes around the link. It prints each answer and marks the questions you would still have to answer. It does not touch your job list.
 
@@ -133,6 +133,10 @@ Jobs come from two places:
 - The [Simplify internship list](https://github.com/SimplifyJobs/Summer2027-Internships), checked every 10 minutes. It covers every kind of site, but usually lists a job a few hours after the employer posts it.
 - The Greenhouse, Ashby and Lever boards of every company that list links to, about 1,100, each checked directly every 15 minutes. This finds their new jobs within minutes. Set `watch_feed_boards: false` in `settings.yaml` to turn it off.
 
+It queues postings up to 90 days old on sites it can fill in, and up to 2 days old on the others. It reads 25 new forms a day, so the first weeks work through a backlog, newest first. You can change these numbers in `settings.yaml`.
+
+On the review page, jobs on other sites are folded away under "Apply by hand". When the employer takes a posting down before you answer, the job moves to "Stopped before sending".
+
 A company the list does not know can go under `watch` in `settings.yaml`.
 
 To keep your private folder somewhere else, set the `APPLYBOT_HOME` environment variable to that folder.
@@ -161,7 +165,7 @@ This repo is public. Never put your details in it, and don't post your private f
 | `Open the link that applybot shows` | The page does not know this browser yet. Open the whole link from the terminal, with the key at its end |
 | `Port 8765 is in use` | Applybot may already be running in another terminal. Otherwise change `port` in `settings.yaml` |
 | `could not reach ...` | Check your internet connection. A school or work network may block the site |
-| No jobs appear | Try `uv run applybot find`. If it lists nothing, loosen `term`, `categories` or `max_age_days` |
+| No jobs appear | Try `uv run applybot find`. If it lists nothing, loosen `term`, `categories`, `max_age_days` or `max_age_days_fillable` |
 | A job lands in "Finish by hand" or "Check these" | The note on it says why. Look for a confirmation email before you apply again |
 
 **Going back to an earlier copy of your job list.** Do this if applybot says that `applybot.db` is damaged. Stop applybot. In your private folder, move `applybot.db` somewhere else, along with `applybot.db-wal` and `applybot.db-shm` if they are there. Then rename `applybot.db.1` to `applybot.db`. The copy knows nothing of applications you sent after it was made. Put the links to those jobs under `already_applied` in `settings.yaml` before you start applybot again, or it will offer them to you a second time.

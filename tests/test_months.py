@@ -108,7 +108,7 @@ def test_a_resume_that_cannot_be_read_holds_up_only_its_own_job(worker, store, a
 
 
 def test_the_list_says_how_many_forms_wait_for_the_connection(worker, store, add):
-    first, second = add("greenhouse.html?1", "greenhouse"), add("greenhouse.html?2", "greenhouse")
+    _, second = add("greenhouse.html?1", "greenhouse"), add("greenhouse.html?2", "greenhouse")
     for job_id in (first, second):
         store.move(job_id, "new", apply_url="http://127.0.0.1:9/")
     assert worker.notes() == []
@@ -168,7 +168,7 @@ def test_old_pictures_are_deleted(cfg, store, add):
             if job_id != fresh:
                 os.utime(shots / f"{job_id}-{name}.png", (0, 0))
     (shots / "mine-preview.png").write_bytes(b"x")
-    Worker(cfg, store)
+    working.Worker(cfg, store)
     assert {p.name for p in shots.iterdir()} == {f"{j}-after.png" for j in (done, skipped, waiting, fresh)} \
         | {f"{waiting}-preview.png", f"{fresh}-preview.png", "mine-preview.png"}
 

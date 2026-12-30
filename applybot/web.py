@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import logging
+import math
 import re
 import secrets
 import sqlite3
@@ -13,14 +14,14 @@ import time
 from collections import Counter, defaultdict, deque
 from pathlib import Path
 
-from flask import Flask, abort, g, make_response, redirect, render_template, request, send_file, url_for
+from flask import Flask, abort, g, jsonify, make_response, redirect, render_template, request, send_file, url_for
 from werkzeug.exceptions import HTTPException, InternalServerError
 
 from . import finder, links, log
 from .answers import accept, missing, norm
 from .config import Config
 from .plan import MAYBE_SENT, refresh_waiting
-from .store import STATUS, Store, file_hash, midnight
+from .store import BY_HAND, STATUS, Store, file_hash, midnight
 
 EDITABLE = ("ready", "questions")
 # Button: (label, where it leads, from where). Nothing here can interrupt a job that is being sent.
@@ -34,6 +35,7 @@ MOVES = {
     "restore": ("Bring it back", None, ("skipped",)),
     "skip": ("Skip this job", "skipped", ("new", "approved", "yours", "failed", "check", *EDITABLE)),
 }
+UNDO = {"skip": "restore", "done": "undo"}
 SAID_SO = "You said you applied yourself."
 PATIENCE = 15  # seconds a page waits for another program to let go of applybot's file
 BUSY = "Another program is using applybot's file, so nothing was changed. Go back and try again in a moment."
@@ -87,7 +89,9 @@ def alike(answers: list[dict]) -> str:
 
 def standing(item: dict) -> str:
     """Where a job belongs, judging by the answers it already has."""
-    return "new" if not item["answers"] else "questions" if missing(item["answers"]) else "ready"
+    if not item["answers"]:
+        return "new" if links.can_fill(item["ats"], item["board"]) else "yours"
+    return "questions" if missing(item["answers"]) else "ready"
 
 
 def buttons(item: dict) -> dict[str, str]:
@@ -95,6 +99,19 @@ def buttons(item: dict) -> dict[str, str]:
     return {do: label for do, (label, _, origin) in MOVES.items() if item["status"] in origin
             and (do != "undo" or item["note"].startswith(SAID_SO))
             and (do != "retry_unsent" or item["answers"])}  # nothing was filled in, so nothing can start over
+
+
+def ago(posted_at: float | None) -> str:
+    if not posted_at:
+        return ""
+    days = max(0, math.ceil((midnight() - posted_at) / 86400))
+    return "posted " + ("today" if days == 0 else "yesterday" if days == 1 else f"{days} days ago")
+
+
+def short(location: str) -> str:
+    """Some jobs name thirty places. The job's own page has them all."""
+    places = location.split("; ")
+    return "; ".join(places[:2]) + (f" and {len(places) - 2} more" if len(places) > 2 else "")
 
 
 def mark(value) -> str:
@@ -248,7 +265,8 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
                     moves=buttons(item).items(),
                     resume=Path(item["resume"]).name if item["resume"] else "",
                     attaches=any(a["kind"] == "file" and a["value"] for a in item["answers"]),
-                    previous=store.applied_to(item["company"], job_id))
+                    previous=store.applied_to(item["company"], job_id),
+                    waiting=store.applied_to(item["company"], job_id, ("ready", "questions", "new", "yours")))
 
     @app.get("/")
     def index(keep: str = ""):
@@ -260,36 +278,52 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
         if counts.get("new") and store.count_since("prepared_at", today) >= s["max_prepared_per_day"]:
             waiting.append(f"Daily limit reached ({s['max_prepared_per_day']} forms read). The rest are read after midnight. "
                            "Links you paste are not limited.")
-        groups = [(name, sum(counts.get(x, 0) for x in statuses), store.list(*statuses, limit=-1 if everything else most, brief=True))
-                  for name, statuses, most in (
-                      ("Needs your answers", ("questions",), 200),
-                      ("Ready to approve", ("ready",), 200),
-                      ("Finish by hand", ("yours",), 200),
-                      ("Check these", ("check",), 200),
-                      ("Stopped before sending", ("failed",), 200),
-                      ("Working on it", ("submitting", "approved", "new"), 50),
-                      ("Submitted", ("submitted",), 100),
-                      ("Skipped", ("skipped",), 50))]
-        return page("index.html", token=token, keep=keep, groups=[x for x in groups if x[1]], waiting=waiting,
-                    everything=everything)
+
+        def group(name: str, *statuses: str, most: int = 200, also: list[dict] | tuple = ()):
+            jobs = [*also, *(store.list(*statuses, limit=-1 if everything else most, brief=True) if statuses else ())]
+            return name, len(also) + sum(counts.get(x, 0) for x in statuses), jobs if everything else jobs[:most]
+
+        yours = store.list("yours", brief=True)
+        by_hand, later = ([j for j in yours if j["note"] == note] for note in (BY_HAND, finder.LATER))
+        # What waits for you is open, and counted in the tab's title. The rest is folded away.
+        open_now = [group("Ready to approve", "ready"),
+                    group("Finish by hand", also=[j for j in yours if j["note"] not in (BY_HAND, finder.LATER)]),
+                    group("Check these", "check"),
+                    group("Needs your answers", "questions"),
+                    group("Stopped before sending", "failed")]
+        folded = [group("Waiting to be read", "new", most=50, also=later),
+                  group("Apply by hand", also=by_hand),
+                  group("Submitted", "submitted", most=100),
+                  group("Skipped", "skipped", most=50)]
+        attention = sum(count for _, count, _ in open_now)
+        open_now.append(group("Being sent", "submitting", "approved"))
+        return page("index.html", token=token, keep=keep, waiting=waiting, everything=everything, attention=attention,
+                    ago=ago, short=short, groups=[(*x, False) for x in open_now if x[1]] + [(*x, True) for x in folded if x[1]])
 
     @app.post("/add")
     def add():
-        added, failed = 0, []
+        added, by_hand, failed = 0, 0, []
         for word in request.form.get("links", "").split():
             try:
-                _, message = finder.add_link(store, word)
+                job_id, message = finder.add_link(store, word)
             except ValueError as err:
                 failed.append((word, str(err)))
             except Exception as err:  # one site being down must not lose the other links
                 failed.append((word, f"{word}: could not be added ({type(err).__name__}). Check your connection and try again."))
             else:
-                added += message == "added"
-                if message != "added":
+                if message == "added":
+                    if store.get(job_id)["note"] == BY_HAND:
+                        by_hand += 1
+                    else:
+                        added += 1
+                else:
                     messages.append(f"{word}: {message}")
         if added:
             messages.append(f"{added} job{'s' if added > 1 else ''} added. Applybot reads the form first, "
                             "then asks you here. Nothing is sent before you approve.")
+        if by_hand:
+            messages.append(f"{by_hand} job{'s' if by_hand > 1 else ''} added under Apply by hand. "
+                            "Applybot can't fill in the forms of these sites.")
         messages.extend(text for _, text in failed[:5])
         if len(failed) > 5:
             messages.append(f"{len(failed) - 5} more were not added either.")
@@ -395,20 +429,29 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
         do = request.form.get("do", "")
         if do not in MOVES:
             abort(404)
+        on_the_list = "live" in request.args  # that page stays where it is and shows the outcome itself
         with one_at_a_time:
             item = find(job_id)
-            to, by_hand = MOVES[do][1] or standing(item), item["status"] in ("check", "yours")
+            to = MOVES[do][1] or standing(item)
+            # Applybot had its form open. A job on any other site was never near being sent from here.
+            by_hand = item["status"] == "check" or item["status"] == "yours" and bool(item["answers"])
             note = MAYBE_SENT if do != "retry_unsent" and (by_hand or MAYBE_SENT in item["note"]) else ""
             if do == "done":
                 # It counts toward the daily limit only when it may have gone out through applybot.
                 change = dict(note=f"{SAID_SO} {note}".strip(), submitted_at=time.time() if by_hand else None)
             else:
-                change = dict(note=note, submitted_at=None)
+                change = dict(note=note or (BY_HAND if to == "yours" else ""), submitted_at=None)
             if do not in buttons(item) or changed_since_shown(item) \
                     or not store.move(job_id, to, only_from=MOVES[do][2], as_of=item["updated_at"], **change):
-                messages.append(f"Nothing was changed. This application is now: {STATUS[find(job_id)['status']]}.")
+                text = f"Nothing was changed. This application is now: {STATUS[find(job_id)['status']]}."
+                if on_the_list:
+                    return jsonify(text=f"{item['company']}, {item['title']}: {text}"), 409
+                messages.append(text)
                 return redirect(url_for("job", job_id=job_id))
-        messages.append(f"{STATUS[to]}: {item['company']}, {item['title']}")
+        text = f"{STATUS[to]}: {item['company']}, {item['title']}"
+        if on_the_list:
+            return jsonify(text=text, undo=UNDO.get(do), seen=str(find(job_id)["updated_at"]))
+        messages.append(text)
         return redirect(url_for("job", job_id=job_id) if to in EDITABLE else url_for("index"))
 
     return app

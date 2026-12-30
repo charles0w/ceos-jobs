@@ -10,7 +10,7 @@ import pytest
 
 from conftest import force
 from applybot import filters, finder, links, names, net
-from applybot.worker import Worker
+from applybot.store import BY_HAND
 
 U = "7e0dafe8-3eec-442e-aa76-a4d84d779fb1"
 U2 = "8e0dafe8-3eec-442e-aa76-a4d84d779fb2"
@@ -192,9 +192,26 @@ def test_feed_filter(cfg, store):
     keep = finder.from_feed([row()], cfg.settings)
     assert len(keep) == 1
     for change in (dict(active=False), dict(terms=["Fall 2026"]), dict(category="Hardware"), dict(degrees=["PhD"]),
-                   dict(locations=["London, UK"]), dict(date_posted=time.time() - 9 * 86400), dict(title="PhD Research Intern")):
+                   dict(locations=["London, UK"]), dict(date_posted=time.time() - 99 * 86400), dict(title="PhD Research Intern")):
         assert finder.from_feed([row(**change)], cfg.settings) == [], change
     assert finder.queue(store, keep[0]) and finder.queue(store, keep[0]) is None  # never queued twice
+
+
+def test_jobs_applybot_can_fill_in_may_be_older(cfg):
+    old, by_hand = time.time() - 60 * 86400, "https://acme.wd1.myworkdayjobs.com/x/job/y_1"
+    rows = [row(date_posted=old), row(date_posted=old, url=by_hand), row(url=by_hand)]
+    assert [i["posted_at"] == old for i in finder.from_feed(rows, cfg.settings)] == [True, False]
+    del cfg.settings["max_age_days_fillable"]  # a settings file from before it existed
+    assert len(finder.from_feed(rows, cfg.settings)) == 2
+    cfg.settings.update(max_age_days_fillable=7, max_age_days=90)
+    assert [i["url"] for i in finder.from_feed(rows, cfg.settings)] == [by_hand, by_hand]
+
+
+def test_a_job_on_another_site_never_waits_to_be_read(cfg, store):
+    item = finder.from_feed([row(url="https://acme.wd1.myworkdayjobs.com/x/job/y_1")], cfg.settings)[0]
+    pasted, _ = finder.add_link(store, "https://jobs.example.com/77")
+    for job_id in (finder.queue(store, item), pasted):
+        assert (store.get(job_id)["status"], store.get(job_id)["note"]) == ("yours", BY_HAND)
 
 
 def test_jobs_with_no_stated_season_are_kept_unless_you_say_otherwise(cfg):
@@ -472,6 +489,66 @@ def test_one_bad_board_does_not_stop_the_rest(boards, cfg):
     assert "feed: " in said and "greenhouse/gone: no such board" in said and "greenhouse/broken: " in said
 
 
+@pytest.fixture
+def waiting(boards, store):
+    """Four jobs from one board that wait for you, one of them pasted."""
+    boards.pages["/feed"] = [row(active=False)]
+    boards.jobs = [gh(n) for n in range(1, 5)]
+    boards.tag = False
+    boards.pages["/greenhouse/acme"] = lambda h: h.reply(304) \
+        if boards.tag and h.headers.get("If-None-Match") == f'"{len(boards.jobs)}"' else \
+        h.reply(200, json.dumps({"jobs": boards.jobs}).encode(), ETag=f'"{len(boards.jobs)}"')
+    boards.pages["/feed"].append(row(active=False, url="https://job-boards.greenhouse.io/acme/jobs/9"))
+    boards.sweep()
+    with store.db() as db:
+        db.execute("UPDATE jobs SET source='you' WHERE key='greenhouse:4'")
+    for n, status in enumerate(("questions", "ready", "approved", "ready"), 1):
+        force(store, store.by_key(f"greenhouse:{n}")["id"], status, answers=[{"key": "x#0", "value": "Mine"}])
+
+    def look():
+        boards.later()
+        boards.sweep()
+        return "".join(store.by_key(f"greenhouse:{n}")["status"][0] for n in range(1, 5))
+    boards.look = look
+    return boards
+
+
+def test_a_posting_that_was_taken_down_is_said_after_two_looks(waiting, store):
+    assert waiting.look() == "qrar"
+    waiting.jobs = []
+    assert waiting.look() == "qrar"
+    assert waiting.look() == "ffar"  # never one you approved or pasted
+    job = store.by_key("greenhouse:1")
+    assert job["note"] == finder.TAKEN_DOWN and job["answers"][0]["value"] == "Mine"
+    store.move(job["id"], "new")  # you had its form read again, and it is open after all
+    store.move(job["id"], "questions")
+    assert waiting.look() == waiting.look() == "qfar"
+    assert waiting.log == []
+
+
+def test_a_posting_missing_for_a_moment_is_left_alone(waiting):
+    all_of_them = waiting.jobs
+    for _ in range(3):
+        waiting.jobs = []
+        assert waiting.look() == "qrar"
+        waiting.jobs = all_of_them
+        assert waiting.look() == "qrar"
+    waiting.pages["/greenhouse/acme"] = lambda h: h.reply(503)
+    assert waiting.look() == waiting.look() == "qrar"
+
+
+def test_the_same_list_again_counts_as_a_look(waiting):
+    waiting.look()
+    waiting.tag, waiting.jobs = True, waiting.jobs[1:]
+    with_one_less = waiting.look()  # a new list, then "nothing changed"
+    assert (with_one_less, waiting.look()) == ("qrar", "frar")
+
+
+def test_a_job_the_site_names_but_we_cannot_read_is_not_gone(waiting):
+    waiting.jobs = [{"id": 1}, *waiting.jobs[1:]]
+    assert waiting.look() == waiting.look() == waiting.look() == "qrar"
+
+
 def test_a_busy_site_is_left_alone(boards, cfg, store):
     cfg.settings["watch"] = {"greenhouse": ["a", "b", "c"]}
     for name in "abc":
@@ -681,8 +758,7 @@ def test_a_board_that_can_not_be_found_goes_to_you(greenhouse, cfg, store):
     greenhouse.answer = 404, {}, b""
     store.set_meta("pause_greenhouse", 0)
     greenhouse.sweep()
-    assert Worker(cfg, store, headless=True).prepare(store.get(job_id)) == "yours"
-    assert "not supported" in store.get(job_id)["note"]
+    assert (store.get(job_id)["status"], store.get(job_id)["note"]) == ("yours", BY_HAND)
 
 
 def test_the_wrong_company_in_the_feed_does_not_reach_your_answers(boards, cfg, store):

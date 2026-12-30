@@ -34,8 +34,8 @@ FROM = {
     "new": ("new", "questions", "ready", "approved", "failed", "yours", "check", "submitted", "skipped"),
     "questions": ("new", "questions", "ready", "approved", "submitted", "skipped"),
     "ready": ("new", "questions", "ready", "approved", "submitted", "skipped"),
-    "yours": ("new", "approved", "submitting", "yours"),
-    "failed": ("new", "approved"),
+    "yours": ("new", "approved", "submitting", "submitted", "yours", "skipped"),
+    "failed": ("new", "questions", "ready", "approved"),
     "check": ("submitting", "check"),
     "submitted": ("new", "questions", "ready", "approved", "submitting", "yours", "check", "failed", "skipped"),
     "skipped": ("new", "questions", "ready", "approved", "yours", "failed", "check"),
@@ -60,6 +60,9 @@ CREATE TABLE IF NOT EXISTS feed_refused (key TEXT PRIMARY KEY);
 """, """
 ALTER TABLE jobs ADD COLUMN posting TEXT NOT NULL DEFAULT '';
 """)
+# What the review page says about a job on any other site than those applybot fills in.
+BY_HAND = "This site is not supported yet. Open it and apply by hand."
+SENT = ("approved", "submitting", "submitted", "check")  # counts as applied, to a company that limits how often you may
 COPIES = 3  # how many earlier copies of the file are kept, at most one a day
 TRY = 1  # seconds between looks at a file that another program holds
 
@@ -222,11 +225,20 @@ class Store:
             return self._job(db.execute("SELECT * FROM jobs WHERE key=?", (key,)).fetchone())
 
     def list(self, *statuses: str, limit: int = -1, brief: bool = False) -> list[dict]:
-        """Newest first, all of them unless `limit` says otherwise. `brief` leaves out the answers, which are most of the size."""
+        """Last changed first, all of them unless `limit` says otherwise. `brief` is for the list page: it counts the open
+        questions and leaves out the answers, which are most of the size. What waits for you then comes with the least
+        work first, and after that the newest postings."""
         marks = ",".join("?" * len(statuses))
-        columns = "id, company, title, location, status, note" if brief else "*"
+        columns, order = "*", "updated_at DESC"
+        if brief:  # `open` counts the same answers as missing()
+            columns = """id, company, title, location, status, note, url, posted_at, updated_at,
+                CASE status WHEN 'questions' THEN (SELECT COUNT(*) FROM json_each(answers)
+                    WHERE json_extract(value, '$.required') AND COALESCE(json_extract(value, '$.value'), '') IN ('', '[]'))
+                ELSE 0 END AS open"""
+            order = """open, CASE WHEN status IN ('new', 'questions', 'ready', 'yours') THEN COALESCE(posted_at, found_at)
+                       ELSE updated_at END DESC, updated_at DESC"""
         with self.db() as db:
-            rows = db.execute(f"SELECT {columns} FROM jobs WHERE status IN ({marks}) ORDER BY updated_at DESC LIMIT ?",
+            rows = db.execute(f"SELECT {columns} FROM jobs WHERE status IN ({marks}) ORDER BY {order} LIMIT ?",
                               (*statuses, limit)).fetchall()
         return [dict(r) if brief else self._job(r) for r in rows]
 
@@ -235,11 +247,11 @@ class Store:
             return dict(db.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall())
 
     def next(self, status: str, but_not: list[int] | tuple = ()) -> dict | None:
-        """Links you pasted come first, then the newest postings."""
+        """Links you pasted come first, then forms to read once more, then the newest postings."""
         with self.db() as db:
             return self._job(db.execute(
                 "SELECT * FROM jobs WHERE status=? AND id NOT IN (SELECT value FROM json_each(?))"
-                " ORDER BY source='you' DESC, COALESCE(posted_at, found_at) DESC LIMIT 1",
+                " ORDER BY source='you' DESC, note!='' OR answers!='[]' DESC, COALESCE(posted_at, found_at) DESC LIMIT 1",
                 (status, json.dumps(list(but_not)))).fetchone())
 
     def move(self, job_id: int, to: str, *, only_from: tuple[str, ...] | None = None,
@@ -294,15 +306,17 @@ class Store:
             return [r[0] for r in db.execute(
                 "SELECT ats FROM (SELECT ats, status, ROW_NUMBER() OVER (PARTITION BY ats ORDER BY updated_at DESC) n FROM jobs"
                 " WHERE status IN ('questions','ready','yours','submitted','check','failed') AND source != 'past'"
-                " AND NOT (status = 'failed' AND (note LIKE '%posting is closed%' OR note LIKE '%could not be re%'"
-                " OR note LIKE '%is having trouble%' OR note LIKE '%résumé%' OR note LIKE '%browser window was closed%')))"
+                " AND NOT (status = 'failed' AND (note LIKE '%posting is closed%' OR note LIKE '%took this posting down%'"
+                " OR note LIKE '%could not be re%' OR note LIKE '%is having trouble%' OR note LIKE '%résumé%' OR note LIKE '%browser window was closed%')))"
                 " WHERE n <= 5 GROUP BY ats HAVING SUM(status IN ('check','failed')) >= 4")]
 
-    def applied_to(self, company: str, except_id: int) -> list[dict]:
+    def applied_to(self, company: str, except_id: int, statuses: tuple[str, ...] = SENT) -> list[dict]:
+        """Other roles at this company that you applied to or approved, or those in `statuses`."""
         with self.db() as db:
             return [dict(r) for r in db.execute(
                 "SELECT id, title, status FROM jobs WHERE lower(company)=lower(?) AND id!=?"
-                " AND status IN ('submitted','check','submitting')", (company, except_id))]
+                f" AND status IN ({','.join('?' * len(statuses))}) ORDER BY COALESCE(posted_at, found_at) DESC",
+                (company, except_id, *statuses))]
 
     def saved(self) -> dict[str, str | list[str]]:
         with self.db() as db:

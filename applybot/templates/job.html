@@ -54,8 +54,10 @@
 <div class="note warn" id="moved" role="alert" hidden>This application changed again. Copy what you need from here, then <a href="{{ url_for('job', job_id=job.id) }}">open it</a>.</div>{% endif %}
 {% if alike and editable %}<div class="note warn">{{ alike }}</div>{% endif %}
 {% if job.note %}<div class="note warn">{{ job.note }}</div>{% endif %}
-{% if previous %}<div class="note">You already applied to {{ job.company }}:
-  {% for p in previous %}{{ p.title }}{{ "; " if not loop.last }}{% endfor %}. Some companies limit how many roles you can apply to.</div>{% endif %}
+{% if previous %}<div class="note">You already applied to {{ job.company }} or approved a role there:
+  {% for p in previous %}{{ p.title }} ({{ STATUS[p.status]|lower }}){{ "; " if not loop.last }}{% endfor %}. Some companies limit how many roles you can apply to.</div>{% endif %}
+{% if waiting and editable %}<div class="note">{{ "One more role" if waiting|length == 1 else waiting|length ~ " more roles" }} at {{ job.company }} in your list:
+  {% for p in waiting[:8] %}<a href="{{ url_for('job', job_id=p.id) }}">{{ p.title }}</a> ({{ STATUS[p.status]|lower }}){{ "; " if not loop.last }}{% endfor %}{% if waiting|length > 8 %}; and {{ waiting|length - 8 }} more{% endif %}.</div>{% endif %}
 
 {% if questions %}
 {% if lost and not editable %}<h2>What is saved</h2>{% endif %}

@@ -3,6 +3,7 @@ import re
 import socket
 import sqlite3
 import threading
+import time
 from html.parser import HTMLParser
 
 import pytest
@@ -12,8 +13,8 @@ from werkzeug.serving import make_server
 from conftest import force, visitor
 from applybot import finder, form
 from applybot.links import Link
-from applybot.store import file_hash, plan_hash
-from applybot.web import SAID_SO, create, limit
+from applybot.store import BY_HAND, file_hash, midnight, plan_hash
+from applybot.web import SAID_SO, ago, create, limit
 from applybot.worker import Worker
 
 EVIL = "\"'><script>alert(1)</script><img src=x onerror=alert(1)>{{7*7}}"
@@ -714,7 +715,8 @@ def test_one_bad_link_does_not_lose_the_others(web, store, monkeypatch):
         return link, True
     monkeypatch.setattr(finder, "resolve_board", look_up)
     token = Form(web.text(), "/add").data["token"]
-    links = "https://a.example/jobs?gh_jid=777 hello https://intel.wd1.myworkdayjobs.com/job/x_1"
+    links = "https://a.example/jobs?gh_jid=777 hello https://job-boards.greenhouse.io/acme/jobs/1"
+    monkeypatch.setattr(finder, "describe", lambda link: None)
     page = web.client.post("/add", data=dict(token=token, links=links), base_url=web.base).get_data(as_text=True)
     assert store.counts() == {"new": 1} and "1 job added" in page and "Check your connection" in page
     # What failed stays in the box, ready to fix or try again.
@@ -727,7 +729,7 @@ def test_many_links_still_get_an_answer(web, store):
     links = "\n".join(f"https://careers.example.com/some/long/path/to/a/job/{i}" for i in range(120))
     web.client.post("/add", data=dict(token=token, links=links), base_url=web.base)
     page = web.text()
-    assert store.counts() == {"new": 120} and "120 jobs added" in page
+    assert store.counts() == {"yours": 120} and "120 jobs added under Apply by hand" in page and "reads the form" not in page
     page = web.client.post("/add", data=dict(token=token, links="no " * 30), base_url=web.base).get_data(as_text=True)
     assert page.count("not a web link") == 5 and "25 more were not added" in page
 
@@ -755,11 +757,69 @@ def test_the_list_says_when_it_is_cut_short(web, store):
                        " VALUES (?, 'x', ?, 't', 'u', 'u', 'you', 1, ?, 'questions')",
                        [(f"k{i}", f"Co-{i}.", i) for i in range(250)])
     page = web.text()
-    assert "Co-249." in page and "Co-0." not in page and "newest 200" in page
+    assert "Co-249." in page and "Co-0." not in page and "first 200" in page
     link = re.search(r'href="([^"]*all[^"]*)"', page)[1]
     page = web.text(link)
-    assert page.count('href="/job/') == 250 and "newest 200" not in page
+    assert page.count('href="/job/') == 250 and "first 200" not in page
     assert "all=1" in page.split("<script")[1]  # the self-refresh keeps showing all
+
+
+def section(page, name):
+    """One part of the list, or "" when it is not there."""
+    found = re.search(rf'<(section|details) id="{name.replace(" ", "-")}">(.*?)</\1>', page, re.S)
+    return found[2] if found else ""
+
+
+def test_the_list_says_how_much_work_each_job_is(web, put):
+    now = time.time()
+    put("questions", [q("Fine", value="x")] + [q(f"Q{i}") for i in range(3)], company="Three")
+    put("questions", [q("Fine", value="x"), q("Langs", "checkboxes", [], ["C"]), q("Maybe", required=False)], company="One")
+    put("ready", company="Easy", posted_at=now - 6 * 86400, location="Austin, TX; Boston, MA; Provo, UT; Remote")
+    page = web.text()
+    part = section(page, "Needs your answers")
+    assert part.index("One<") < part.index("1 to answer") < part.index("Three<") < part.index("3 to answer")
+    assert "Austin, TX; Boston, MA and 2 more · posted 6 days ago" in page
+    assert page.index("Easy<") < page.index("One<") and "<title>(3) Applications</title>" in page
+
+
+def test_a_job_by_hand_stays_in_view_only_when_there_is_something_to_say(web, put):
+    put("yours", [], company="Plain", note=BY_HAND, url="https://x.example/plain")
+    put("yours", [], company="Later", note=finder.LATER)
+    put("yours", company="Window", note="Filled in and waiting in the browser window.")
+    page = web.text()
+    plain = section(page, "Apply by hand")
+    assert "Plain<" in plain and 'href="https://x.example/plain"' in plain and BY_HAND not in page
+    assert "Skip" in plain and "Skip" not in section(page, "Finish by hand")  # it would close the filled-in window
+    assert "Window<" in section(page, "Finish by hand") and "waiting in the browser window" in page
+    assert "Later<" in section(page, "Waiting to be read")
+    assert "<details" in page.split('id="Apply-by-hand"')[0][-12:] and "<title>(1) " in page
+
+
+@pytest.mark.parametrize("do, status", [("skip", "skipped"), ("done", "submitted")])
+def test_a_job_applybot_never_touched_goes_back_where_it_was(web, put, store, do, status):
+    job_id = put("yours", [], ats="workday", note=BY_HAND)
+    web.post(job_id, web.form(job_id, "move").data, do, "move")
+    job = store.get(job_id)
+    assert (job["status"], job["submitted_at"]) == (status, None) and "may already have been sent" not in job["note"]
+    web.post(job_id, web.form(job_id, "move").data, {"skip": "restore", "done": "undo"}[do], "move")
+    assert (store.get(job_id)["status"], store.get(job_id)["note"]) == ("yours", BY_HAND)
+
+
+def test_other_roles_at_the_company(web, put):
+    job_id = put(company="Acme", title="This one")
+    waiting = put("questions", company="ACME", title="Waiting")
+    assert "already applied" not in web.text(f"/job/{job_id}")
+    put("approved", company="acme", title="Approved one")
+    put("skipped", company="Acme", title="Skipped one")
+    page = web.text(f"/job/{job_id}")
+    assert "already applied to Acme or approved a role there" in page and "Approved one (approved" in page
+    assert f'href="/job/{waiting}">Waiting</a>' in page and "Skipped one" not in page
+
+
+@pytest.mark.parametrize("hours, says", [(-5, "today"), (0, "today"), (24, "yesterday"), (50, "days ago"), (None, "")])
+def test_age(hours, says):
+    assert says in ago(None if hours is None else midnight() + 3600 - hours * 3600)
+    assert ago(midnight() - 1) == "posted yesterday" and ago(midnight()) == "posted today"
 
 
 def test_a_remembered_answer_reaches_every_waiting_job(web, put, store):
@@ -888,6 +948,79 @@ def test_the_list_refreshes_without_losing_what_you_type(live, put, store):
     live.get_by_role("link", name="Third").wait_for()
     assert "Newco" in live.evaluate("document.activeElement.textContent")
     assert live.errors == []
+
+
+def rows(live):
+    return live.locator("#Needs-your-answers li:visible")
+
+
+def test_skipping_from_the_list_keeps_your_place(live, put, store):
+    ids = [put("questions", company=f"Co{i:02}", posted_at=1e9 - i) for i in range(40)]
+    live.goto(live.base)
+    live.get_by_label("Paste job links").fill("https://half.typed")
+    live.get_by_role("button", name="Skip: Co20,").scroll_into_view_if_needed()
+    before = live.evaluate("scrollY")
+    for n in (20, 21, 22):
+        live.get_by_role("button", name=f"Skip: Co{n},").click()
+    live.get_by_text("Skipped: Co22").wait_for()
+    assert before > 500 and abs(live.evaluate("scrollY") - before) < 5
+    assert {i for i in ids if store.get(i)["status"] == "skipped"} == set(ids[20:23])
+    assert rows(live).count() == 37 and live.title() == "(37) Applications"
+    assert live.get_by_label("Paste job links").input_value() == "https://half.typed"
+    live.get_by_role("button", name="Undo").click()
+    live.get_by_role("button", name="Skip: Co22,").wait_for()
+    assert store.get(ids[22])["status"] == "questions"
+    live.goto(live.base)
+    assert live.get_by_text("Skipped: Co").count() == 0  # nothing left over for the next page
+    assert live.errors == []
+
+
+def test_skipping_with_the_keyboard_moves_to_the_next_row(live, put, store):
+    ids = [put("questions", company=f"Co{i}", posted_at=1e9 - i) for i in range(4)]
+    live.goto(live.base)
+    live.get_by_role("button", name="Skip: Co1,").focus()
+    live.keyboard.press("Enter")
+    live.get_by_text("Skipped: Co1").wait_for()
+    live.wait_for_function("document.activeElement.ariaLabel?.startsWith('Skip: Co2,')")
+    live.keyboard.press("Enter")
+    live.get_by_text("Skipped: Co2").wait_for()
+    live.keyboard.press("Enter")  # the last one, so the row before it is next
+    live.get_by_text("Skipped: Co3").wait_for()
+    assert "Co0" in live.evaluate("document.activeElement.ariaLabel")
+    assert [store.get(i)["status"] for i in ids] == ["questions", "skipped", "skipped", "skipped"]
+
+
+def test_a_refused_skip_brings_the_row_back(live, put, store):
+    job_id = put("questions", company="Moved")
+    live.goto(live.base)
+    store.move(job_id, "questions", note="Changed meanwhile")  # the page still shows the older version
+    live.get_by_role("button", name="Skip: Moved").click()
+    live.get_by_text("Nothing was changed").wait_for()
+    rows(live).filter(has_text="Changed meanwhile").wait_for()
+    store_was = live.locator("#live").inner_html()
+    live.route("**/move*", lambda r: r.fulfill(status=403, content_type="text/html", body="x"))
+    live.get_by_role("button", name="Skip: Moved").click()  # and also when the list itself has not changed
+    live.get_by_text("did not work").wait_for()
+    assert rows(live).count() == 1 and live.locator("#live").inner_html() == store_was
+    live.unroute("**/move*")
+    live.stop_server()
+    live.route("**/*", lambda r: r.abort())
+    live.get_by_role("button", name="Skip: Moved").click()
+    live.get_by_text("Applybot is not running").wait_for()
+    assert rows(live).count() == 1 and store.get(job_id)["status"] == "questions"
+
+
+def test_new_rows_above_do_not_push_the_list_away(live, put):
+    for i in range(30):
+        put("questions", company=f"Co{i:02}", posted_at=1e9 - i)
+    live.goto(live.base)
+    live.locator("details").evaluate_all("all => all.forEach(d => d.open = true)")
+    row = live.get_by_role("link", name="Co20")
+    row.scroll_into_view_if_needed()
+    was = row.bounding_box()["y"]
+    put("ready", company="Fresh")
+    live.get_by_role("link", name="Fresh").wait_for(timeout=9000)
+    assert abs(row.bounding_box()["y"] - was) < 3
 
 
 def test_an_open_job_says_when_it_changed_or_applybot_stopped(live, put, store):

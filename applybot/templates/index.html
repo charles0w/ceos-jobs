@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block title %}{{ "(%d) " % attention if attention }}Applications{% endblock %}
 {% block body %}
 <h1>Applications</h1>
 <form method="post" action="{{ url_for('add') }}">
@@ -8,48 +9,102 @@
 {{ keep }}</textarea>
   <div class="buttons"><button>Add</button></div>
 </form>
-{% macro rows(jobs, count, several) %}
-<ul class="jobs">
-  {% for job in jobs %}
-  <li><a href="{{ url_for('job', job_id=job.id) }}"><strong>{{ job.company }}</strong>, {{ job.title }}</a>
-    <div class="dim">{{ job.location or "Location not listed" }}{% if several %} · {{ STATUS[job.status] }}{% endif %}</div>
-    {% if job.note %}<div class="warn">{{ job.note }}</div>{% endif %}</li>
-  {% endfor %}
-</ul>
-{% if jobs|length < count %}<p class="dim">Only the newest {{ jobs|length }} are shown. <a href="{{ url_for('index', all=1) }}">Show all</a></p>{% endif %}
+{% macro row(job, name) %}
+{% set choices = {"restore": "Bring it back"} if name == "Skipped" else {"skip": "Skip"} if job.status != "yours" else
+   {"done": "Applied"} if "browser window" in job.note else {"done": "Applied", "skip": "Skip"} %}
+{# The one without Skip: that would close the window with the filled-in form, and Undo can't open it again. #}
+{% set by_hand = name == "Apply by hand" and job.url[:4]|lower == "http" %}
+<li id="job{{ job.id }}"><div class="about">
+  <a id="a{{ job.id }}" {% if by_hand %}href="{{ job.url }}" target="_blank" rel="noreferrer noopener"{% else %}href="{{ url_for('job', job_id=job.id) }}"{% endif %}><strong>{{ job.company }}</strong>, {{ job.title }}</a>
+  <div class="dim">{% if name == "Needs your answers" %}<strong>{{ job.open }} to answer</strong> · {% elif name == "Being sent" %}{{ STATUS[job.status] }} · {% endif %}{{ [short(job.location) or "Location not listed", ago(job.posted_at)]|select|join(" · ") }}</div>
+  {% if job.note and name != "Apply by hand" %}<div class="warn">{{ job.note }}</div>{% endif %}</div>
+  {% if name not in ("Check these", "Being sent", "Submitted") %}<form method="post" action="{{ url_for('move', job_id=job.id) }}">
+    <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="seen" value="{{ job.updated_at }}">
+    {% for do, label in choices.items() %}
+    <button id="{{ do }}{{ job.id }}" name="do" value="{{ do }}" aria-label="{{ label }}: {{ job.company }}, {{ job.title }}">{{ label }}</button>{% endfor %}</form>{% endif %}</li>
 {% endmacro %}
 <div id="live">
 {% for text in waiting %}<div class="note">{{ text }}</div>{% endfor %}
-{% for name, count, jobs in groups %}
-{% if name in ("Submitted", "Skipped") %}
-<details id="{{ name }}"><summary>{{ name }} <span class="dim">{{ count }}</span></summary>{{ rows(jobs, count) }}</details>
-{% else %}
-<h2>{{ name }} <span class="dim">{{ count }}</span></h2>
-{{ rows(jobs, count, name == "Working on it") }}
-{% endif %}
+{% for name, count, jobs, folded in groups %}
+{% set id = name|replace(" ", "-") %}
+<{{ "details" if folded else "section" }} id="{{ id }}">
+<{{ "summary" if folded else "h2" }} id="{{ id }}-title">{{ name }} <span class="dim">{{ count }}</span></{{ "summary" if folded else "h2" }}>
+{% if name == "Apply by hand" %}<p class="dim">Applybot can't fill in the forms of these sites. Each link opens the posting.</p>{% endif %}
+<ul class="jobs">{% for job in jobs %}{{ row(job, name) }}{% endfor %}</ul>
+{% if jobs|length < count %}<p class="dim">Only the first {{ jobs|length }} are shown. <a id="{{ id }}-all" href="{{ url_for('index', all=1) }}">Show all</a></p>{% endif %}
+</{{ "details" if folded else "section" }}>
 {% else %}
 <p class="dim">Nothing yet. Paste a link above, or leave this open: new jobs appear by themselves.</p>
 {% endfor %}
 </div>
+<div id="said" role="status"></div>
 {% endblock %}
 {% block script %}
 <script nonce="{{ nonce }}">
   // Refresh the list, and only the list, so nothing you are typing is lost.
-  const live = document.getElementById("live"), stopped = document.getElementById("stopped");
-  let last = live.innerHTML;
-  setInterval(async () => {
-    if (document.hidden) return;
+  const $ = id => document.getElementById(id), live = $("live"), stopped = $("stopped"), said = $("said");
+  const going = new Set();  // rows whose button was pressed, until the answer is here
+  let last = live.innerHTML, turn = 0, ticks = 0;
+
+  function show(html) {
+    const at = scrollY && [...live.querySelectorAll("li")].filter(li => li.getClientRects().length)
+      .map(li => [li, li.getBoundingClientRect().top]).filter(([, top]) => top >= 0);
+    const open = [...live.querySelectorAll("details[open]")].map(d => d.id);
+    const focus = live.contains(document.activeElement) && document.activeElement.id;
+    live.innerHTML = last = html;
+    open.forEach(id => { if ($(id)) $(id).open = true; });
+    going.forEach(id => { if ($(id)) $(id).hidden = true; });
+    // The first row you were looking at stays where it is, whatever came or went above it.
+    const same = at && at.find(([li]) => $(li.id)?.parentElement.parentElement.id === li.parentElement.parentElement.id);
+    if (same) scrollBy(0, $(same[0].id).getBoundingClientRect().top - same[1]);
+    if (focus) $(focus)?.focus({preventScroll: true});
+  }
+
+  async function refresh() {
+    const mine = ++turn;
     let html;
     try { html = await (await fetch({{ url_for('index', live=1, **({'all': 1} if everything else {}))|tojson }})).text(); } catch { stopped.hidden = false; return; }
+    if (mine !== turn) return;  // a later look is on its way
     stopped.hidden = true;
-    const now = new DOMParser().parseFromString(html, "text/html").getElementById("live");
-    if (!now || now.innerHTML === last) return;
-    last = now.innerHTML;
-    const open = [...live.querySelectorAll("details[open]")].map(d => d.id);
-    const focus = live.contains(document.activeElement) && document.activeElement.getAttribute("href");
-    live.innerHTML = last;
-    open.forEach(id => { const d = document.getElementById(id); if (d) d.open = true; });
-    if (focus) [...live.querySelectorAll("a")].find(a => a.getAttribute("href") === focus)?.focus({preventScroll: true});
-  }, 4000);
+    const now = new DOMParser().parseFromString(html, "text/html"), list = now.getElementById("live");
+    if (!list) return;
+    document.title = now.title;
+    if (list.innerHTML !== last) show(list.innerHTML);
+  }
+
+  async function press(action, body, row) {
+    let answer = null;
+    try {
+      const reply = await fetch(action + "?live=1", {method: "POST", body});
+      answer = reply.headers.get("Content-Type") === "application/json" ? await reply.json()
+        : {text: "That did not work. Reload this page and try again."};
+    } catch { stopped.hidden = false; }
+    going.delete(row);
+    if (!answer?.seen && $(row)) $(row).hidden = false;
+    if (!answer) return;
+    said.replaceChildren(answer.text);
+    if (answer.undo) {
+      const undo = document.createElement("button");
+      undo.textContent = "Undo";
+      undo.onclick = () => { undo.disabled = true; press(action, new URLSearchParams({token: body.get("token"), seen: answer.seen, do: answer.undo})); };
+      said.append(undo);
+    }
+    refresh();
+  }
+
+  live.addEventListener("submit", e => {  // one press and the next row is there, without a new page
+    e.preventDefault();
+    const row = e.target.closest("li"), body = new URLSearchParams(new FormData(e.target)), button = e.submitter;
+    body.set("do", button.value);
+    const near = dir => { let li = row; do li = li[dir]; while (li?.hidden); return li; };
+    const next = near("nextElementSibling") || near("previousElementSibling");
+    going.add(row.id);
+    row.hidden = true;
+    next?.querySelector(`button[value=${button.value}]`)?.focus({preventScroll: true});
+    press(e.target.action, body, row.id);
+  });
+  // In the background once a minute is enough. It keeps the number in the tab's title right.
+  setInterval(() => { if (!document.hidden || ++ticks % 15 === 0) refresh(); }, 4000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 </script>
 {% endblock %}
