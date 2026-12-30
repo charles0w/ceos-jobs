@@ -1,0 +1,45 @@
+name: Something does not work
+description: Tell what went wrong, so that it can be fixed
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Everyone can read this page.** Leave out your name, email, phone number and answers, and don't attach files from your
+        private folder, screenshots of a filled-in form or a `rehearse --json` report.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Which command you ran and what it said. Read the message before you paste it, because it can hold your details.
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: What `uv run applybot --version` prints, and the `Browser:` line of `uv run applybot check` if you get that far.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: The last lines of the log
+      description: |
+        The log holds times, job numbers and places in the code. It is made without your answers, names or companies, but look it over.
+        macOS or Linux: `tail -n 50 ~/.ceos-jobs/applybot.log`
+        Windows (PowerShell): `Get-Content $HOME\.ceos-jobs\applybot.log -Tail 50`
+      render: text
+  - type: input
+    id: link
+    attributes:
+      label: Link to the job posting
+      description: Only if one form does not work, and only if you don't mind that people see you looked at it.
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send this
+      options:
+        - label: I looked through all of it, and there is nothing personal in it.
+          required: true

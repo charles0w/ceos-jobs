@@ -88,7 +88,17 @@ Some things still reach the site. Opening the form is an ordinary visit to the p
 uv run applybot run
 ```
 
-Open http://127.0.0.1:8765 and leave the terminal open. Applybot looks for jobs and reads their forms. For each one you answer what it could not, then approve or skip. When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there. Press Ctrl+C in the terminal to stop.
+This opens the review page in your browser. Leave the terminal open. The page needs a key, so that other accounts on the same computer can't read or approve your applications. The key is in the link that the terminal shows. Your browser remembers it, so after the first time http://127.0.0.1:8765 works too. In another browser, open the link from the terminal again.
+
+Applybot looks for jobs and reads their forms. For each one you answer what it could not, then approve or skip. When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there. Press Ctrl+C in the terminal to stop.
+
+**It finds jobs only while it runs and your computer is awake.** After the computer wakes up, it catches up within minutes. A Mac on power stays awake with this instead:
+
+```bash
+caffeinate -is uv run applybot run
+```
+
+Trouble, such as no connection or a full disk, does not end it. It keeps trying, and the top of the list says what is wrong and since when.
 
 | Command | What it does |
 |---|---|
@@ -129,7 +139,7 @@ To keep your private folder somewhere else, set the `APPLYBOT_HOME` environment 
 
 ## Your data
 
-**What is stored.** Everything is in your private folder, unencrypted: the three files above, your job list with every answer (`applybot.db`), screenshots of filled forms (`screenshots`), and the browser window's own data (`browser`). Delete the folder to delete it all.
+**What is stored.** Everything is in your private folder, unencrypted: the three files above, your job list with every answer (`applybot.db`), three daily copies of that list (`applybot.db.1` is the newest, `applybot.db.3` the oldest), screenshots of filled forms (`screenshots`), a log (`applybot.log`), and the browser window's own data (`browser`). The previews of jobs you sent or skipped are deleted after 30 days. Delete the folder to delete it all.
 
 **What leaves your computer.**
 
@@ -137,7 +147,7 @@ To keep your private folder somewhere else, set the `APPLYBOT_HOME` environment 
 - To make a preview, it opens the real form in a hidden browser and types in your answers. It does not submit, attach your résumé, or let the page save what is typed. A box that suggests places or schools still sends what is typed into it, such as your city, to get the suggestions.
 - After you approve, your answers and résumé go to the site you are applying on. Some sites, such as Ashby, save each answer as it is typed, before the button is pressed.
 
-There is no account, no tracking and no AI service, and nothing is sent to the author. The review page only answers to your own computer.
+There is no account, no tracking and no AI service, and nothing is sent to the author. The review page only answers to your own computer, and only with the key.
 
 This repo is public. Never put your details in it, and don't post your private folder or a `rehearse --json` report in an issue.
 
@@ -148,12 +158,15 @@ This repo is public. Never put your details in it, and don't post your private f
 | `command not found: uv` | Open a new terminal. If that doesn't help, install uv again |
 | `Fix these first:` | Each line names the file and what to change |
 | `the browser 'chrome' is not installed` | Install Chrome, or see "No Chrome?" above |
+| `Open the link that applybot shows` | The page does not know this browser yet. Open the whole link from the terminal, with the key at its end |
 | `Port 8765 is in use` | Applybot may already be running in another terminal. Otherwise change `port` in `settings.yaml` |
 | `could not reach ...` | Check your internet connection. A school or work network may block the site |
 | No jobs appear | Try `uv run applybot find`. If it lists nothing, loosen `term`, `categories` or `max_age_days` |
 | A job lands in "Finish by hand" or "Check these" | The note on it says why. Look for a confirmation email before you apply again |
 
-Found a bug? [Open an issue](https://github.com/charles0w/ceos-jobs/issues) with the command, the message and your system, without personal details.
+**Going back to an earlier copy of your job list.** Do this if applybot says that `applybot.db` is damaged. Stop applybot. In your private folder, move `applybot.db` somewhere else, along with `applybot.db-wal` and `applybot.db-shm` if they are there. Then rename `applybot.db.1` to `applybot.db`. The copy knows nothing of applications you sent after it was made. Put the links to those jobs under `already_applied` in `settings.yaml` before you start applybot again, or it will offer them to you a second time.
+
+**Reporting a bug.** [Open an issue](https://github.com/charles0w/ceos-jobs/issues/new/choose). The form asks for what `uv run applybot --version` prints and for the last lines of `applybot.log` in your private folder (`uv run applybot check` says where it is). The log holds times, job numbers and places in the code, but no answers, names or companies. Everyone can read an issue, so look over what you paste and leave out personal details.
 
 To update, run `git pull` and `uv sync`. To uninstall, delete this folder and your private folder.
 
@@ -168,6 +181,7 @@ To update, run `git pull` and `uv sync`. To uninstall, delete this folder and yo
 | `applybot/finder.py`, `filters.py`, `names.py`, `links.py`, `net.py` | Feed, company boards, pasted links |
 | `applybot/web.py` | Review page, reachable from this computer only |
 | `applybot/config.py`, `ask.py`, `cli.py` | Settings, first-time questions, commands |
+| `applybot/log.py` | The log, which never holds personal details |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to run the tests. `docs/`, `db/`, `integration/` and `scripts/` hold [design notes](docs/README.md) for a larger project of the author's. Applybot does not use them.
 
