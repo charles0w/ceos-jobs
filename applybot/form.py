@@ -258,7 +258,7 @@ def _settle_search(page, f: Field, answer: dict, offers: list[str]) -> str:
     except Exception:
         pass  # check() says so if something is left in the box
     tried = answer["value"]
-    answer.update(value=None, source="blank", tried=tried, offers=offers[:12])
+    answer.update(value=None, source="you" if answer["source"] == "you" else "blank", tried=tried, offers=offers[:12])
     return f"the site does not know {tried!r} for {f.label!r}"
 
 

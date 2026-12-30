@@ -457,6 +457,16 @@ def test_rehearsal_on_a_site_you_submit_yourself(run, cfg, monkeypatch):
     assert "Name them: (blank) [needs your answer]" in said
 
 
+def test_rehearsal_of_a_form_that_wants_another_file(run, cfg, monkeypatch):
+    from applybot import rehearse
+    monkeypatch.setattr(rehearse, "run", lambda *_: dict(
+        company="Acme", title="Intern", prepared="ready", result="yours", would_send=[], answers=[
+            dict(label="Cover Letter. PDF only", kind="file", required=True, value=None, source="blank")],
+        note="Filled in and waiting in the browser window. Add the file (Cover Letter. PDF only), press submit, then mark it submitted here."))
+    code, said = run("rehearse", "https://boards.greenhouse.io/acme/jobs/1")
+    assert code == 0 and "You add a file yourself (Cover Letter. PDF only), so the practice ends here." in said
+
+
 def test_damaged_job_list(run, cfg):
     write("applybot.db", "this is not a database " * 50)
     code, said = run("add", "https://example.com/1")

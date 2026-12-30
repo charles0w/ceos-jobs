@@ -21,7 +21,7 @@ from . import finder, links, log, postings
 from .answers import LONGEST, accept, as_list, files_to_add, missing, norm
 from .config import Config
 from .names import same_company
-from .plan import may_read, refresh_waiting
+from .plan import may_read, refresh_waiting, without_question
 from .store import BY_HAND, MAYBE_SENT, STATUS, Store, file_hash, midnight
 
 EDITABLE = ("ready", "questions")
@@ -263,6 +263,7 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
         item = find(job_id)
         was = [mark(a["value"]) for a in item["answers"]]
         lost, choices = put_back(item) if keep_typing else ([], {})
+        item["unused"] = without_question(dict(item, answers=[]), item["answers"])  # not what you have put in another box since
         numbered = list(enumerate(item["answers"]))
         need = {i for i, a in numbered if missing([a])}
         earlier = store.earlier(job_id) if item["status"] in EDITABLE else []
