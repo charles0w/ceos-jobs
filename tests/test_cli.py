@@ -168,6 +168,8 @@ def test_yes_and_no(cfg):
     ("settings.yaml", "watch:\n  workday: [intel]\n", "can only check"),
     ("settings.yaml", "watch: stripe\n", "needs company names"),
     ("settings.yaml", "watch:\n  ashby: ['replit, notion']\n", "use the company's name"),
+    ("settings.yaml", "watch:\n  greenhouse: ['https://stripe.com/jobs']\n", "use the company's name"),
+    ("settings.yaml", "watch:\n  greenhouse: ['https://jobs.ashbyhq.com/replit']\n", "use the company's name"),
     ("settings.yaml", "already_applied: [https://jobs.ashbyhq.com/replit]\n", "already_applied"),
 ])
 def test_mistakes_are_explained(run, cfg, name, text, hint):
@@ -264,6 +266,17 @@ def test_typos_are_pointed_out(run, cfg):
     code, said = run("check")
     assert code == 0 and "Did you mean linkedin?" in said and "Did you mean max_submitted_per_day?" in said
     assert "no categories 'softwear'" in said
+
+
+@pytest.mark.parametrize("work, asked", [
+    (dict(us_authorized=True, us_citizen=True, needs_sponsorship=False, over_18=True), set()),
+    (dict(us_authorized=True, us_citizen=False, needs_sponsorship=False, over_18=True), {"permanent_resident", "us_person"}),
+    (dict(us_authorized=True, us_citizen=False, needs_sponsorship=True), {"permanent_resident", "us_person", "needs_sponsorship_now", "over_18"}),
+])
+def test_what_follows_from_your_answers_is_not_called_blank(cfg, work, asked):
+    edit_profile(work=work)
+    note = next(n for n in config.notes(config.load()) if "blank" in n)
+    assert set(re.findall(r"work\.(\w+)", note)) == asked
 
 
 def test_template_has_no_notes_of_its_own(run, cfg):
@@ -389,6 +402,7 @@ def test_download_that_stops_halfway(run, cfg, site):
 def test_one_bad_link_does_not_stop_the_others(run, cfg):
     code, said = run("add", "hello", "https://jobs.ashbyhq.com/replit", "https://example.com/careers/1")
     assert code == 1 and "not a web link" in said and "watch" in said and "example.com/careers/1: added" in said
+    assert "Apply by hand" in said and "can't fill in" in said
 
 
 def test_rehearse_checks_the_link_and_the_report_folder_first(run, cfg, tmp_path):

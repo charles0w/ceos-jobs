@@ -26,7 +26,7 @@ from playwright.sync_api import sync_playwright
 from . import config, finder, links, log
 from .answers import missing
 from .net import BadReply
-from .store import NewerFile, Store
+from .store import BY_HAND, NewerFile, Store
 
 # Everything that a bad connection or a surprising reply can raise.
 BAD_REPLY = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError)
@@ -255,7 +255,10 @@ def _add(store: Store, urls: list[str]) -> int:
             print(f"Not added: {err}", file=sys.stderr)
             continue
         try:
-            print(f"{url}: {finder.add_link(store, url)[1]}")
+            job_id, said = finder.add_link(store, url)
+            if said == "added" and store.get(job_id)["note"] == BY_HAND:
+                said = 'added under "Apply by hand". Applybot can\'t fill in the forms of this site.'
+            print(f"{url}: {said}")
         except BAD_REPLY as err:
             failed = 1
             print(f"Not added: {url}: {network(err, 'the job site')}", file=sys.stderr)

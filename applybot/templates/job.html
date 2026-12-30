@@ -13,7 +13,7 @@
   {% if a.help %}<p class="help" id="h{{ i }}">{{ a.help }}</p>{% endif %}
   {% if a.kind == "file" %}
     <div>{{ resume if a.value else "Nothing will be attached" }}</div>
-    {% if i in need %}<p class="warn">Applybot cannot attach this file. Open the posting, apply there, then press "I applied myself" below.</p>{% endif %}
+    {% if i in need %}<p class="warn">Applybot cannot attach this file. Open the posting, apply there, then press "{{ "I applied myself" if editable else "Mark submitted" }}" below.</p>{% endif %}
   {% elif not editable %}<div class="answer">{{ (a.value|join(", ") if a.kind == "checkboxes" and a.value else "Ticked" if a.kind == "checkbox" and a.value else a.value) or "Left blank" }}</div>
   {% else %}
     {% if a.kind == "checkboxes" %}
@@ -63,10 +63,10 @@
 {% if waiting and editable %}<div class="note">{{ "One more role" if waiting|length == 1 else waiting|length ~ " more roles" }} at {{ job.company }} in your list:
   {% for p in waiting[:8] %}<a href="{{ url_for('job', job_id=p.id) }}">{{ p.title }}</a> ({{ STATUS[p.status]|lower }}){{ "; " if not loop.last }}{% endfor %}{% if waiting|length > 8 %}; and {{ waiting|length - 8 }} more{% endif %}.</div>{% endif %}
 
-{% if job.posting %}<section><h2>The posting says</h2>
+{% if job.posting %}<section>{% if editable or not job.answers %}<h2>The posting says</h2>
   <p class="dim">{{ "Up to six sentences applybot picked out. It can miss some or pick a wrong one, so read the whole posting." if quotes else
     "Applybot found no sentence about who can apply. It can miss them, so read the whole posting." }}</p>
-  {% if quotes %}<ul>{% for topic, sentence in quotes %}<li><span class="dim">{{ topic }}:</span> {{ sentence }}</li>{% endfor %}</ul>{% endif %}
+  {% if quotes %}<ul>{% for topic, sentence in quotes %}<li><span class="dim">{{ topic }}:</span> {{ sentence }}</li>{% endfor %}</ul>{% endif %}{% endif %}
   <details class="earlier"><summary>The whole posting</summary><div class="whole" tabindex="0">{% for line in job.posting.splitlines() %}<p>{{ line }}</p>{% endfor %}</div></details></section>{% endif %}
 
 {% if questions %}

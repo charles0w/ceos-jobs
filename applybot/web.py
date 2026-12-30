@@ -18,7 +18,7 @@ from flask import Flask, abort, g, jsonify, make_response, redirect, render_temp
 from werkzeug.exceptions import HTTPException, InternalServerError
 
 from . import finder, links, log, postings
-from .answers import accept, missing, norm
+from .answers import accept, as_list, missing, norm
 from .config import Config
 from .names import same_company
 from .plan import MAYBE_SENT, refresh_waiting
@@ -230,7 +230,7 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
             log.trouble("review page", cause)
         text = ERRORS.get(err.code, "Something went wrong. The details are in the terminal window. "
                                     "Look at the list before you try again.")
-        return page("error.html", err.code or 500, text=text, messages=[])
+        return page("error.html", err.code or 500, text=text, messages=[], locked=err.code == 401)
 
     @app.errorhandler(sqlite3.OperationalError)
     def trouble(err):
@@ -428,6 +428,9 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
                 store.forget(company, everyone)
                 changed = True
             elif choice in ("company", "all") and a["value"] and a["key"] in allowed_keys:
+                if choice == "all" and names_company(" ".join(as_list(a["value"])), item["company"]):
+                    choice = "company"
+                    messages.append(f"Your answer to {a['label']!r} names {item['company']}, so it is remembered for {item['company']} only.")
                 store.save_answer(company if choice == "company" else everyone, a["value"])
                 changed = True
         return changed

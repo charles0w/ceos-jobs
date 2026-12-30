@@ -67,7 +67,7 @@ def parse(url: str) -> Link:
     except ValueError:
         host = ""
     if not host or parts.scheme.lower() not in ("http", "https"):
-        raise ValueError(f"not a web link: {url!r}")
+        raise ValueError(f"not a web link: {url!r}. Copy the whole link, starting with https://")
     query = parse_qs(parts.query)
     given = lambda name, form: next((v.strip() for v in query.get(name, []) if re.fullmatch(form, v.strip())), None)
     on = lambda site: host == site or host.endswith("." + site)  # "clever.co" is not "lever.co"
