@@ -854,6 +854,14 @@ def test_the_list_says_when_the_forms_of_a_site_stopped_working(web, put):
     assert broken not in web.text()
 
 
+def test_an_open_page_asks_only_whether_its_job_changed(web, put, store, monkeypatch):
+    """It asks every 4 seconds. Looking up your earlier answers again each time took 0.1 s with 5,000 jobs."""
+    job_id = put("questions", [q("Why?", "textarea")])
+    monkeypatch.setattr(store, "earlier", None)
+    seen = f'id="live" data-seen="{store.get(job_id)["updated_at"]}"'
+    assert seen in web.text(f"/job/{job_id}?live=1") and web.get("/job/99?live=1").status_code == 404
+
+
 def test_the_list_shows_what_the_worker_has_to_say(cfg, store):
     app, base = create(cfg, store, lambda: ["Trouble since 03:12: <the disk is full>"]), f"http://localhost:{cfg.settings['port']}"
     said = visitor(app, store, base).get("/", base_url=base).get_data(as_text=True)

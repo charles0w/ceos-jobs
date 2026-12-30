@@ -344,6 +344,8 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
 
     @app.get("/job/<int:job_id>")
     def job(job_id: int):
+        if "live" in request.args:  # an open page asks every few seconds, and only whether its job changed
+            return f'<div id="live" data-seen="{find(job_id)["updated_at"]}"></div>'
         return show(job_id)
 
     # A refused save or link leaves its own address in the browser. Opening that again must lead somewhere.
