@@ -1,56 +1,91 @@
 {% extends "base.html" %}
 {% block title %}{{ job.company }}, {{ job.title }}{% endblock %}
+
+{% macro question(i, a) %}
+{% set grouped = editable and a.kind in ("checkbox", "checkboxes") %}
+{% set most = limit(a.label) if a.kind in ("text", "textarea") else None %}
+<{{ "fieldset" if grouped else "div" }} class="q{{ ' need' if i in need and editable }}">
+  {% if editable %}<input type="hidden" name="k{{ i }}" value="{{ a.key }}"><input type="hidden" name="was{{ i }}" value="{{ was[i] }}">{% endif %}
+  {% if grouped %}<legend class="t">{% elif editable and a.kind != "file" %}<label class="t" for="a{{ i }}">{% else %}<div class="t">{% endif %}
+    {{- a.label }}
+    {% if i in need and editable %}<span class="warn">needs your answer</span>{% elif not a.required %}<span class="dim">optional</span>{% endif %}
+  {% if grouped %}</legend>{% elif editable and a.kind != "file" %}</label>{% else %}</div>{% endif %}
+  {% if a.help %}<p class="help" id="h{{ i }}">{{ a.help }}</p>{% endif %}
+  {% if a.kind == "file" %}
+    <div>{{ resume if a.value else "Nothing will be attached" }}</div>
+    {% if i in need %}<p class="warn">Applybot cannot attach this file. Open the posting, apply there, then press "I applied myself" below.</p>{% endif %}
+  {% elif not editable %}<div class="answer">{{ (a.value|join(", ") if a.kind == "checkboxes" and a.value else "Ticked" if a.kind == "checkbox" and a.value else a.value) or "Left blank" }}</div>
+  {% else %}
+    {% if a.kind == "checkboxes" %}
+      {% for o in a.options %}<label class="tick"><input type="checkbox" name="a{{ i }}" value="{{ o }}" {{ "checked" if a.value and o in a.value }}> {{ o }}</label>{% endfor %}
+    {% elif a.kind == "checkbox" %}
+      <label class="tick"><input type="checkbox" id="a{{ i }}" name="a{{ i }}" value="yes" {{ "checked" if a.value }}> Tick this box</label>
+    {% elif a.options %}
+      <select id="a{{ i }}" name="a{{ i }}"><option value="">Leave blank</option>
+        {% for o in a.options %}<option value="{{ o }}" {{ "selected" if o == a.value }}>{{ o }}</option>{% endfor %}</select>
+    {% elif a.kind == "textarea" %}<textarea id="a{{ i }}" name="a{{ i }}" rows="6" {% if most %}aria-describedby="m{{ i }}"{% endif %}>
+{{ a.value or "" }}</textarea>
+    {% else %}<input type="{{ input_type(a) }}" id="a{{ i }}" name="a{{ i }}" value="{{ a.value or '' }}" {% if most %}aria-describedby="m{{ i }}"{% endif %} {% if a.offers %}list="l{{ i }}"{% endif %}>{% endif %}
+    {% if a.offers %}<datalist id="l{{ i }}">{% for o in a.offers %}<option value="{{ o }}"></option>{% endfor %}</datalist>{% endif %}
+    {% if a.tried and not a.value %}<p class="warn">The site does not take "{{ a.tried }}".{% if a.offers %} It offers: {{ a.offers|join("; ") }}{% endif %}</p>
+    {% elif a.kind == "combobox" and not a.options and not a.value %}<p class="dim">The site looks this up in its own list, so write it the way a list would.</p>{% endif %}
+    <div class="foot dim">
+      {% if most %}<span class="limit" id="m{{ i }}" data-most="{{ most[0] }}" data-unit="{{ most[1] }}">Limit: {{ most[0] }} {{ most[1] }}</span>{% endif %}
+      <span>{{ {"profile": "From your profile", "answers.yaml": "From your answers file", "saved": "You saved this earlier", "you": "You typed this"}.get(a.source, "Not answered") }}</span>
+      {% if (a.key in memorable and a.source != "profile") or a.source == "saved" %}<select name="r{{ i }}" aria-label="Remember this answer: {{ a.label }}">
+        {% for value, text in (("", "Use for this job only"), ("company", "Remember for " + job.company), ("all", "Remember for every company"), ("forget", "Forget the saved answer")) %}
+        {% if not value or (a.source == "saved" if value == "forget" else a.key in memorable) %}<option value="{{ value }}" {{ "selected" if value == choices.get(i, "") }}>{{ text }}</option>{% endif %}
+        {% endfor %}</select>{% endif %}
+    </div>
+  {% endif %}
+</{{ "fieldset" if grouped else "div" }}>
+{% endmacro %}
+
 {% block body %}
 <p><a href="{{ url_for('index') }}">All applications</a></p>
 <h1>{{ job.company }}, {{ job.title }}</h1>
-<div class="dim">{{ job.location or "Location not listed" }} · <a href="{{ job.url }}" target="_blank" rel="noreferrer noopener">Open the posting</a></div>
+<div class="dim">{{ job.location or "Location not listed" }}{% if web_link %} · <a href="{{ job.url }}" target="_blank" rel="noreferrer noopener">Open the posting</a>{% endif %}</div>
+<p><strong>{{ STATUS[job.status] }}</strong></p>
+<div id="live" data-seen="{{ job.updated_at }}" hidden></div>
+{% if problem %}<div class="note warn" role="alert">{{ problem }}</div>{% endif %}
+<div class="note warn" id="changed" role="alert" hidden>This application changed since you opened it. Nothing you type is lost: press Save to see the new version.</div>
+{% if lost %}<section id="lost"><h2 class="warn">Not saved. Copy what you still need:</h2>
+  {% for label, text in lost %}<div class="q"><div class="t">{{ label }}</div><div class="answer">{{ text }}</div></div>{% endfor %}</section>
+<div class="note warn" id="moved" role="alert" hidden>This application changed again. Copy what you need from here, then <a href="{{ url_for('job', job_id=job.id) }}">open it</a>.</div>{% endif %}
+{% if alike and editable %}<div class="note warn">{{ alike }}</div>{% endif %}
 {% if job.note %}<div class="note warn">{{ job.note }}</div>{% endif %}
 {% if previous %}<div class="note">You already applied to {{ job.company }}:
   {% for p in previous %}{{ p.title }}{{ "; " if not loop.last }}{% endfor %}. Some companies limit how many roles you can apply to.</div>{% endif %}
 
-{% set editable = job.status in ("ready", "questions") %}
-{% if job.answers %}
-<form method="post" action="{{ url_for('save', job_id=job.id) }}">
-  <input type="hidden" name="token" value="{{ token }}">
-  {% for a in ordered %}
-  {% set i = job.answers.index(a) %}
-  <div class="q">
-    <label class="t" {% if a.kind not in ("checkboxes", "file") %}for="a{{ i }}"{% endif %}>{{ a.label }}
-      {% if a.key in missing %}<span class="warn">needs your answer</span>{% elif not a.required %}<span class="dim">optional</span>{% endif %}</label>
-    {% if a.kind == "file" %}<div>{{ resume if a.value else "Nothing will be attached" }}</div>
-    {% elif not editable %}<div>{{ (a.value|join(", ") if a.kind == "checkboxes" and a.value else a.value) or "Left blank" }}</div>
-    {% else %}
-      {% if a.kind == "checkboxes" %}
-        {% for o in a.options %}<div><label><input type="checkbox" name="a{{ i }}" value="{{ o }}" {{ "checked" if a.value and o in a.value }}> {{ o }}</label></div>{% endfor %}
-      {% elif a.kind == "checkbox" %}
-        <label><input type="checkbox" id="a{{ i }}" name="a{{ i }}" value="yes" {{ "checked" if a.value }}> Tick this box</label>
-      {% elif a.options %}
-        <select id="a{{ i }}" name="a{{ i }}"><option value="">Leave blank</option>
-          {% for o in a.options %}<option {{ "selected" if o == a.value }}>{{ o }}</option>{% endfor %}</select>
-      {% elif a.kind == "textarea" %}<textarea id="a{{ i }}" name="a{{ i }}" rows="5">{{ a.value or "" }}</textarea>
-      {% else %}<input type="text" id="a{{ i }}" name="a{{ i }}" value="{{ a.value or "" }}">{% endif %}
-      <div class="foot dim"><span>{{ {"profile": "From your profile", "answers.yaml": "From your answers file", "saved": "You saved this earlier", "you": "You typed this"}.get(a.source, "Not answered") }}</span>
-        <select name="r{{ i }}" aria-label="Remember this answer"><option value="">Just this time</option>
-          <option value="company">Remember for {{ job.company }}</option><option value="all">Remember for every company</option></select></div>
-    {% endif %}
-  </div>
+{% if questions %}
+{% if lost and not editable %}<h2>What is saved</h2>{% endif %}
+<form {% if editable %}id="answers" method="post" action="{{ url_for('save', job_id=job.id) }}" autocomplete="off"{% endif %}>
+  {% if editable %}<input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="seen" value="{{ job.updated_at }}">{% endif %}
+  {% for i, a in questions %}
+  {% if editable and need and loop.first %}<h2 class="warn">{{ need|length }} question{{ "s need" if need|length > 1 else " needs" }} your answer</h2>{% endif %}
+  {% if editable and loop.index0 == need|length %}<h2>Filled in for you. Check {{ "these" if need else "them, then approve" }}.</h2>{% endif %}
+  {{ question(i, a) }}
   {% endfor %}
   {% if editable %}
   <div class="bar">
-    <button class="go" name="do" value="approve">{{ "Approve and open filled form" if job.ats in assisted else "Approve and submit" }}</button>
-    <button name="do" value="save">Save without submitting</button>
+    {% set what = "these answers and " + resume if attaches else "these answers" %}
+    <div class="dim">{% if alike %}Applybot will not send this one.{% elif assisted %}Approve opens the form in a browser window with {{ what }} filled in. You press submit there.
+      {% else %}Approve sends {{ what }} to {{ job.company }}. This cannot be undone.{% endif %}</div>
+    {# Pressing Enter in a text box uses the first button, so that must never be Approve. #}
+    <div class="buttons"><button name="do" value="save">Save, do not send</button>
+    {% if not alike %}<button class="go" name="do" value="approve">{{ "Approve and open the form" if assisted else "Approve and send" }}</button>{% endif %}</div>
   </div>
   {% endif %}
 </form>
 {% endif %}
 
-{% if job.status not in ("submitted", "submitting", "skipped") %}
-<form method="post" action="{{ url_for('move', job_id=job.id) }}" class="bar" style="position:static">
-  <input type="hidden" name="token" value="{{ token }}">
-  {% if job.status in ("yours", "check") %}<button class="go" name="do" value="done">Mark submitted</button>
-    <button name="do" value="retry_unsent">It did not go through, start over</button>{% endif %}
-  {% if job.status in ("failed", "ready", "questions") %}<button name="do" value="retry">Read the form again</button>{% endif %}
-  <button name="do" value="skip">Skip this job</button>
+{% if moves %}
+<form method="post" action="{{ url_for('move', job_id=job.id) }}">
+  <input type="hidden" name="token" value="{{ token }}"><input type="hidden" name="seen" value="{{ job.updated_at }}">
+  <h2>{{ "Other choices" if editable else "What next?" }}</h2>
+  <div class="buttons">{% if job.status == "yours" and not job.answers and web_link %}<a class="go" href="{{ job.url }}" target="_blank" rel="noreferrer noopener">Open the posting</a>{% endif %}
+  {% for do, label in moves %}<button name="do" value="{{ do }}" {% if do == "done" and not editable and job.answers %}class="go"{% endif %}>
+    {{- "Stop and skip this job" if do == "skip" and job.status == "approved" else "Mark submitted" if do == "done" and job.answers and job.status in ("yours", "check") else label }}</button>{% endfor %}</div>
 </form>
 {% endif %}
 {% for name in shots %}
@@ -58,4 +93,40 @@
 {% if name == "preview" %}<p class="dim">Taken before any edits you made above. Your résumé is attached only after you approve.</p>{% endif %}
 <img src="{{ url_for('shot', job_id=job.id, name=name) }}?{{ job.updated_at }}" alt="Screenshot of the application form">
 {% endfor %}
+{% endblock %}
+
+{% block script %}
+<script nonce="{{ nonce }}">
+  const $ = id => document.getElementById(id), form = $("answers"), here = "{{ url_for('job', job_id=job.id) }}";
+  let typed = {{ "true" if problem else "false" }}, sent = false;  // typed: something here is not saved anywhere
+  setInterval(async () => {
+    if (document.hidden || sent) return;
+    let html;
+    try { html = await (await fetch(here + "?live=1")).text(); } catch { $("stopped").hidden = false; return; }
+    $("stopped").hidden = true;
+    const now = new DOMParser().parseFromString(html, "text/html").getElementById("live");
+    if (!now || now.dataset.seen === $("live").dataset.seen) return;
+    const notice = form ? $("changed") : $("moved");
+    if (notice) notice.hidden = false; else location.replace(here);
+  }, 4000);
+
+  if (form) {
+    form.addEventListener("input", () => typed = true);
+    form.addEventListener("submit", e => {  // no second press, and no losing your text to an error page
+      if (sent || !$("stopped").hidden) e.preventDefault(); else sent = true;
+    });
+  }
+  if (form || $("lost")) addEventListener("beforeunload", e => { if (typed && !sent) e.preventDefault(); });
+  addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+
+  document.querySelectorAll(".limit").forEach(note => {
+    const box = $("a" + note.id.slice(1)), most = +note.dataset.most, unit = note.dataset.unit;
+    const count = () => {
+      const text = box.value.trim(), n = unit === "words" ? (text ? text.split(/\s+/).length : 0) : [...text].length;
+      note.textContent = `${n} of ${most} ${unit}` + (n > most ? ", over the limit" : "");
+      note.classList.toggle("warn", n > most);
+    };
+    box.addEventListener("input", count); count();
+  });
+</script>
 {% endblock %}

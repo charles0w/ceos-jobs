@@ -85,13 +85,17 @@ def test_answer_that_reveals_a_new_question_comes_back_to_you(worker, store, cli
     job_id = add("greenhouse.html", "greenhouse")
     worker.step()
     client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "Yes"}))
-    assert worker.step() == "new" and site.received == []
-    client(f"/job/{job_id}/save", do="save")
-    assert store.get(job_id)["note"]
+    assert worker.step() == "questions" and site.received == []
+    job = store.get(job_id)
+    assert "another question" in job["note"] and job["approved_hash"] is None
+    assert [a["label"] for a in job["answers"] if a["required"] and not a["value"]] == ["Name them"]
+    assert job["answers"][index_of(job, REL)]["value"] == "Yes"  # what you typed is still there
+    client(f"/job/{job_id}/save", do="approve", **form_data(job, **{"Name them": "Alex Lee"}))
+    assert worker.step() == "submitted" and site.received[0]["q3"] == "Alex Lee"
 
 
 def test_changed_form_is_not_submitted(worker, store, client, add, site):
-    html = (Path(__file__).parent / "fixtures/greenhouse.html").read_text()
+    html = (Path(__file__).parent / "fixtures/greenhouse.html").read_text(encoding="utf-8")
     site.pages["live.html"] = html
     job_id = add("live.html", "greenhouse")
     worker.step()
@@ -119,7 +123,7 @@ def test_changed_resume_or_answers_void_the_approval(cfg, worker, store, client,
 def test_no_confirmation_is_never_retried(worker, store, client, add, site, monkeypatch):
     from applybot import form
     real = form.press_submit
-    monkeypatch.setattr(form, "press_submit", lambda page: real(page, wait_ms=1500))
+    monkeypatch.setattr(form, "press_submit", lambda *a: real(*a, wait_ms=1500))
     job_id = add("greenhouse.html?mode=silent", "greenhouse")
     worker.step()
     client(f"/job/{job_id}/save", do="approve", **form_data(store.get(job_id), **{REL: "No"}))
@@ -176,7 +180,7 @@ def test_remembered_answer_completes_other_waiting_jobs(worker, store, client, a
 
 
 def test_a_control_that_will_not_fill_goes_to_you(worker, store, client, add, site):
-    html = (Path(__file__).parent / "fixtures/greenhouse.html").read_text()
+    html = (Path(__file__).parent / "fixtures/greenhouse.html").read_text(encoding="utf-8")
     site.pages["stuck.html"] = html.replace("value.textContent = t;", "")  # the dropdown ignores the choice
     job_id = add("stuck.html", "greenhouse")
     assert worker.step() == "questions"
@@ -186,7 +190,7 @@ def test_a_control_that_will_not_fill_goes_to_you(worker, store, client, add, si
 
 
 def test_unreadable_question_is_never_an_optional_blank(worker, store, add, site):
-    html = (Path(__file__).parent / "fixtures/ashby.html").read_text()
+    html = (Path(__file__).parent / "fixtures/ashby.html").read_text(encoding="utf-8")
     site.pages["bare.html"] = html.replace("Are you legally authorized to work in the United States?", "")
     job_id = add("bare.html", "ashby")
     assert worker.step() == "questions"

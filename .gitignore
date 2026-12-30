@@ -2,11 +2,22 @@ __pycache__/
 *.egg-info/
 .venv/
 .pytest_cache/
+dist/
+build/
 .env
+.DS_Store
 # Personal data lives in ~/.ceos-jobs, never in this public repo.
+.ceos-jobs/
 profile.yaml
 answers.yaml
 settings.yaml
-*.pdf
-*.db
 !applybot/templates/*.yaml
+*.pdf
+*.doc
+*.docx
+/resume.*
+/report*.json
+*.db
+*.db-shm
+*.db-wal
+screenshots/

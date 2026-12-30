@@ -20,8 +20,8 @@ PROFILE = {
     "work": dict(us_authorized=True, us_citizen=True, needs_sponsorship=False, over_18=True),
     "education": dict(school="University of California, Berkeley", degree=["Bachelor's Degree", "Bachelor's"],
                       major=["Computer Science"], gpa=3.8, graduation=["May 2028", "Spring 2028"],
-                      graduation_month="May", graduation_year=2028),
-    "availability": dict(relocate=True),
+                      graduation_month="May", graduation_year=2028, gpa_scale=4.0, enrolled=True),
+    "availability": dict(relocate=True, in_person=True),
     "past_employers": ["Initech Capital"],
     "how_heard": ["Company website", "Other"],
     "self_id": {},
@@ -34,8 +34,8 @@ def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("APPLYBOT_HOME", str(tmp_path / "home"))
     config.init()
     home = config.home()
-    (home / "profile.yaml").write_text(yaml.safe_dump(PROFILE))
-    settings = yaml.safe_load((home / "settings.yaml").read_text())
+    (home / "profile.yaml").write_text(yaml.safe_dump(PROFILE), encoding="utf-8")
+    settings = yaml.safe_load((home / "settings.yaml").read_text(encoding="utf-8"))
     (home / "settings.yaml").write_text(yaml.safe_dump({**settings, "browser_channel": "",
                                                         "browser_path": os.environ.get("APPLYBOT_TEST_BROWSER", "")}))
     (home / "resume.pdf").write_bytes(b"%PDF-1.4 test")
@@ -59,7 +59,7 @@ def site():
             if name == "favicon.ico":
                 self.send_error(404)
                 return
-            body = pages.get(name) or (FIXTURES / name).read_text()
+            body = pages.get(name) or (FIXTURES / name).read_text(encoding="utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()

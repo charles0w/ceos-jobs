@@ -1,5 +1,7 @@
 # Jobs Agent — System Architecture
 
+> **Design note, not a guide.** Part of the author's plan for a larger project. See the [README](../README.md) for what is built.
+
 This is the design doc for **Jobs**, the personal recruitment agent that lives in the
 `ceos-jobs` owner repo and plugs into the CEO's Enterprise fleet dashboard at
 `ceos-enterprise.vercel.app`. Jobs automates the boring 70% of an internship/new-grad job

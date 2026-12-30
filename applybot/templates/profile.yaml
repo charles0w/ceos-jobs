@@ -1,35 +1,43 @@
 # Your facts. The bot answers from this file and never makes anything up.
 # Anything left empty is a question the bot will ask you instead.
 identity:
-  first_name:
-  last_name:
-  preferred_name:
+  first_name:       # legal first name
+  last_name:        # legal last name
+  legal_name:       # full name exactly as on your ID, with middle names
+  preferred_name:   # leave empty if you go by your first name
   email:
-  phone:
+  phone:            # start with + and the country code if it is not a US number
   linkedin:
   github:
   website:
+  # Where you live now. "Permanent address" is always asked.
   street:
   city:
   state:            # full name, e.g. California
   state_code:       # e.g. CA
-  zip:
-  country: United States
+  zip:              # in quotes if it starts with 0, e.g. "02139"
+  country:          # e.g. United States
 
+# Each is true or false. These are about the United States only; other countries are always asked.
 work:
-  us_authorized:    # true / false
-  us_citizen:       # true / false
-  needs_sponsorship:  # true / false, now or in the future
-  over_18:          # true / false
+  us_authorized:    # you may work in the US today (a student visa with CPT or OPT counts)
+  us_citizen:
+  permanent_resident:     # green card
+  us_person:        # true for citizens, green card holders, refugees and asylees; false for everyone else
+  needs_sponsorship:      # now or at any time in the future (usually true on a student visa)
+  needs_sponsorship_now:  # to start this internship (usually false with CPT or OPT)
+  over_18:
 
 education:
   school:
+  enrolled:         # true if you are a student now
   # Lists are alternative spellings. The bot picks the one a dropdown offers.
-  degree: []        # e.g. ["Bachelor's Degree", "Bachelor's", "Bachelor of Arts"]
+  degree: []        # the one you are studying for, e.g. ["Bachelor's Degree", "Bachelor's", "Bachelor of Arts"]
   major: []         # e.g. ["Computer Science"]
-  gpa:
-  graduation: []    # e.g. ["May 2028", "05/2028", "Spring 2028"]
-  graduation_month:
+  gpa:              # of the degree above
+  gpa_scale:        # the highest possible GPA at your school, usually 4.0. Needed for "3.5 - 4.0" style choices
+  graduation: []    # e.g. ["May 2028", "Spring 2028"]
+  graduation_month: # e.g. May
   graduation_year:
   start_month:
   start_year:
@@ -37,23 +45,23 @@ education:
 availability:
   start_date:       # first day you could start, e.g. 2027-05-24
   end_date:
-  relocate:         # true / false
-  in_person:        # true / false
+  relocate:         # true / false, anywhere in the US
+  in_person:        # true if you can work from an office up to 5 days a week
 
-# Used to answer "have you worked here before?". Leave empty to be asked each time.
+# Everywhere you have worked. Used to answer "have you worked here before?". Leave empty to be asked each time.
 past_employers: []
 
 how_heard: []       # e.g. ["Company website", "Careers page", "Other"]
 
 # Voluntary self-identification. Leave empty to skip optional ones and be asked for required ones.
-# To decline everywhere, use:
-#   ["Decline to self-identify", "I don't wish to answer", "I do not want to answer", "Prefer not to say"]
+# To decline, write ["Prefer not to say"]. The bot finds the matching wording on each form.
 self_id:
-  gender: []
-  race: []
-  hispanic: []
-  veteran: []
-  disability: []
+  gender: []        # e.g. ["Woman", "Female"]
+  pronouns: []      # e.g. ["She/Her", "She/Her/Hers"]
+  race: []          # spellings of one answer. Leave empty if more than one applies to you
+  hispanic: []      # or true / false
+  veteran: []       # or false if you never served
+  disability: []    # or false
 
 # The first résumé whose `match` fits the job title is used. Paths can be relative to this folder.
 resumes:

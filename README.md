@@ -1,112 +1,174 @@
-# ceos-jobs
+# Applybot
 
-**Jobs — a personal AI recruitment agent that finds, tailors for, applies to, and tracks SWE/quant/data internships and new-grad roles, reporting into the CEO's Enterprise fleet dashboard.**
+Applybot finds internship postings, opens the real application form, and fills it in from your profile. You check the answers on a page on your own computer. It submits only what you approve.
 
-This is the owner repo for "Jobs," one agent in the personal AI fleet managed from `ceos-enterprise`. It automates the high-toil, low-judgment parts of recruiting — ingesting listings, tailoring resumes, assisted application submission, and end-to-end pipeline tracking — while keeping a human in the loop for every irreversible step. The design is deliberately ToS-conservative: it leans on community GitHub feeds and public ATS APIs, and never automates LinkedIn or Handshake.
+- **No application is sent without your approval.** You approve one exact set of answers and one résumé file. If the form, an answer or the file changes afterwards, it comes back to you.
+- **It doesn't guess.** Answers come from the facts and answers you gave it. Anything else is a question for you. Boxes that ask for your consent are always left to you.
+- **It never presses Submit twice.** If the site shows no confirmation, the job goes to "Check these" for you to look into.
+- **It doesn't solve or avoid CAPTCHAs**, and it doesn't hide that it is automated.
 
-## What it does
+| Application site | What applybot does |
+|---|---|
+| Greenhouse, Ashby | Fills the form, and submits it once you approve |
+| Lever | Fills the form after you approve, then leaves the window open. You solve the CAPTCHA and submit |
+| Workday and everything else | Lists the job so you can apply by hand |
 
-- **Scrape listings** — Pull from three tiers, in order of signal and safety: (1) community GitHub JSON feeds (`SimplifyJobs/Summer2027-Internships`, `vanshb03/New-Grad-2026`), fetched daily from `raw.githubusercontent.com` with no auth; (2) public no-auth ATS endpoints — Greenhouse (`boards-api.greenhouse.io`), Lever (`api.lever.co/v0`, with the `commitment=internship` filter), and Ashby (`api.ashbyhq.com`, which returns compensation data); (3) breadth aggregators JSearch (free tier, 500 req/month) and Adzuna for coverage of roles the feeds and ATS endpoints miss. LinkedIn, Indeed, and Handshake are off-limits — no usable/permitted API, and account-ban risk for a Berkeley student is asymmetric. Workday is reachable only via a managed scraper (Apify), used sparingly for specific high-value targets.
-- **Tailor resumes & cover letters** — A YAML/JSON master profile is the single source of truth. An LLM layer parses each JD, surfaces matching bullets, and rewrites them *strictly grounded to the source* (no invented metrics or tools), gated by a content-preservation check (cosine similarity ≥ 0.72) and a mandatory human diff review before any file is used. Rendering is deterministic via RenderCV/Typst, single-column, ATS-safe. Cover letters are generated per-listing from scraped company context, then read before sending.
-- **Assisted-submit** — `applybot` opens the real form in a browser on your own computer, fills it from your profile, and waits. It presses Submit on Greenhouse and Ashby only after you approve that exact set of answers. Lever is filled and left open for you, because it shows a CAPTCHA. Other sites are listed for you to finish by hand. There is no direct-API submit: the Greenhouse and Lever POST endpoints need the *employer's* API key, which a candidate does not have. LinkedIn is never automated.
-- **Track the pipeline** — A nine-stage status machine over a Postgres schema, with deduplication on a normalized `company|title|location` key, automatic Gmail status ingestion (`gmail.readonly` + LLM classification), Google Calendar events for OAs/interviews, follow-up drafting (never auto-sent), and a metrics dashboard surfacing per-source yield, application-to-interview rate, and resume-version A/B results.
+## Before you use it
 
-## Stack
+- **You are responsible for what goes out under your name.** Read every answer before you approve it. Software has bugs, and this is a young project.
+- **Some employers screen for automated applications** and may reject them.
+- **Some sites' terms restrict automated use.** Check the terms of the sites you apply through and decide for yourself.
+- **More is not better.** A few careful applications beat many quick ones, and some companies limit how many roles you can apply to. The daily limits are there for that reason.
 
-- **TypeScript / Next.js 15** (Vercel-hosted) — dashboard UI, API routes, and the durable agent loop on **Vercel Workflows** (GA; sidesteps the 800s function ceiling). The `/applications` page lives in `ceos-enterprise`.
-- **Python worker** — all scraping and long Playwright browser sessions, run on **GitHub Actions** scheduled workflows (free) or a small always-on Render/Railway box. Functions on Vercel are stateless and unsuitable for multi-minute browser automation.
-- **Postgres (Vercel/Neon)** — durable job queue (`SELECT ... FOR UPDATE SKIP LOCKED`), application state, and tracking, all in one store. **Upstash Redis** (the successor to the deprecated Vercel KV) holds ephemeral dedup hashes and rate-limit counters only.
-- **Claude API** — `claude-haiku-4-5` ($1/$5 per MTok) for relevance classification and dedup, `claude-sonnet-4-6` ($3/$15) for JD parsing and resume tailoring, `claude-opus-4-8` ($5/$25, 1M context) for final cover-letter polish and long-form essay answers. Batch API (50% off) for overnight tailoring passes.
-- **Playwright + Firecrawl** — browser autofill for ATS portals without a public apply API; Firecrawl (or `httpx` + BeautifulSoup / `selectolax`) for per-listing company research and static-page parsing.
+## Install
 
-## How it fits the fleet
+You need [Google Chrome](https://www.google.com/chrome/) and about ten minutes.
 
-`ceos-jobs` is the owned repo for the **`jobs`** agent in the CEO's Enterprise fleet. It runs independently — its own scraping worker, queue, and Workflows loop — but reports state into `ceos-enterprise`: the fleet dashboard reads pipeline status, submission timestamps, and response tracking from this repo's Postgres via the integration layer in `integration/ceos-enterprise/`. A status reporter (`scripts/report-status.ts`) pushes a heartbeat and summary metrics to the parent dashboard so Jobs shows up alongside the other fleet agents.
+**1. Install uv**, which also takes care of Python.
 
-## Repo layout
-
-```
-ceos-jobs/
-├── README.md                      # you are here
-├── docs/
-│   ├── RESEARCH.md                # source research digest (ingestion, submission, tracking, tailoring, architecture)
-│   ├── PROJECT_PLAN.md            # phased build sequence (start here to build)
-│   ├── ARCHITECTURE.md            # queue design, Workflows loop, model assignment, secrets handling
-│   └── INTEGRATION.md             # how Jobs reports into the ceos-enterprise fleet dashboard
-├── db/
-│   └── schema.sql                 # jobs / applications / events / emails tables + dedup_key
-├── applybot/                      # find, fill, approve, submit (see below)
-├── tests/
-├── scripts/
-│   └── report-status.ts           # pushes heartbeat + metrics to ceos-enterprise
-└── integration/
-    └── ceos-enterprise/           # contract + adapters for the fleet dashboard
-```
-
-## Applybot: find, fill, approve, submit
-
-This part is built. It runs on your own computer, not in the cloud.
+On macOS or Linux, in a terminal:
 
 ```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+Close the terminal and open a new one, so that it finds `uv`.
+
+**2. Get applybot.**
+
+```bash
+git clone https://github.com/charles0w/ceos-jobs
+cd ceos-jobs
 uv sync
 ```
+
+No git? Choose **Code**, then **Download ZIP** on the GitHub page, unzip it, and `cd` into the folder instead. Run every command below from this folder.
+
+**3. Set up your profile.**
 
 ```bash
 uv run applybot init
 ```
 
-`init` creates `~/.ceos-jobs`, which holds everything personal. **This repo is public, so never put your details in it.** Fill in `profile.yaml`, put your résumé PDF beside it, and check your work:
+It asks for the facts most forms want, such as your name, school and work eligibility, and saves them in a private folder. Press Enter to skip a question.
+
+**4. Check it.**
 
 ```bash
 uv run applybot check
 ```
 
-Then start it and open http://localhost:8765:
+It lists anything missing or mistyped, and tests that the browser starts. Repeat until it says `Ready to run.`
+
+**No Chrome?** Run `uv run playwright install chromium`, then set `browser_channel: ""` in `settings.yaml`. On Linux, add `--with-deps` to that command if the browser does not start.
+
+## Practice first
+
+This fills in a real form and presses the real button, but catches the application on your computer, so the employer never gets it:
+
+```bash
+uv run applybot rehearse "link to a Greenhouse or Ashby job"
+```
+
+To find such a link, run `uv run applybot find`. The jobs marked `*` are on a site applybot can fill in. If there are none this week, raise `max_age_days` in `settings.yaml` for a moment.
+
+Keep the quotes around the link. It prints each answer and marks the questions you would still have to answer. It does not touch your job list.
+
+Some things still reach the site. Opening the form is an ordinary visit to the page. A box that suggests places or schools while you type sends what is typed into it, such as your city, to get the suggestions.
+
+## Use it
 
 ```bash
 uv run applybot run
 ```
 
+Open http://127.0.0.1:8765 and leave the terminal open. Applybot looks for jobs and reads their forms. For each one you answer what it could not, then approve or skip. When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there. Press Ctrl+C in the terminal to stop.
+
 | Command | What it does |
 |---|---|
-| `applybot init --from <folder>` | Set up from an existing `profile.yaml`, `answers.yaml`, `settings.yaml` |
-| `applybot find` | List matching jobs without queueing them |
-| `applybot add <link> ...` | Queue links from the terminal (or paste them on the page) |
-| `applybot run` | Look for jobs, fill forms, and submit what you approve |
+| `uv run applybot init` | Create your private folder. Never overwrites a file |
+| `uv run applybot init --from <folder>` | The same, copying settings files you already have |
+| `uv run applybot check` | Say what is missing from your setup |
+| `uv run applybot find` | List matching jobs from the shared list and `watch` without queueing them. `*` marks the ones applybot can fill in |
+| `uv run applybot add "<link>" ...` | Queue jobs you found yourself. You can also paste links on the page |
+| `uv run applybot rehearse "<link>"` | The same practice run as above |
+| `uv run applybot run` | Find, fill, and submit what you approve |
 
-Restart it after editing a settings file.
+## Settings
 
-### How it finds jobs
+Your private folder is `.ceos-jobs` in your home folder. It starts with a dot, so your file browser may hide it. To open a file in it:
 
-- The Simplify Summer 2027 feed, every 30 minutes. In a December 2026 sample it listed a job about 3 hours after the employer posted it.
-- Company boards you list under `watch` in `settings.yaml`, every 10 minutes. This is the fast path, so put your top companies here.
+| System | Command |
+|---|---|
+| macOS | `open -e ~/.ceos-jobs/profile.yaml` |
+| Windows (PowerShell) | `notepad $HOME\.ceos-jobs\profile.yaml` |
+| Linux | `xdg-open ~/.ceos-jobs/profile.yaml` |
 
-### What it will and won't do
+| File | What it holds |
+|---|---|
+| `profile.yaml` | Your facts, and where your résumé is. You can list several résumés for different job titles |
+| `answers.yaml` | Your own answers to extra questions, for one company or all |
+| `settings.yaml` | Which jobs to look for, companies to watch, daily limits |
 
-- **Nothing is submitted without your approval.** Approval covers one exact set of answers and one résumé file. If the form, an answer, or the résumé changes, it comes back to you.
-- **It never guesses.** Answers come from your profile, `answers.yaml`, or something you told it to remember. Anything else is a question for you.
-- **It never solves or avoids CAPTCHAs**, and does not disguise itself.
-- **It never presses Submit twice.** With no confirmation, the job moves to "Check these" for you to look into.
-- Your résumé is attached only after you approve.
+Each file explains its entries. Start lines with spaces, not tabs. Restart applybot after a change. Applications that still wait for you are then filled in again from the new profile. What you typed for them stays.
 
-Some sites' terms restrict automated use, and some employers screen for it. Keep the daily limits modest and read what you approve.
+Jobs come from two places:
 
-### Code
+- The [Simplify internship list](https://github.com/SimplifyJobs/Summer2027-Internships), checked every 10 minutes. It covers every kind of site, but usually lists a job a few hours after the employer posts it.
+- The Greenhouse, Ashby and Lever boards of every company that list links to, about 1,100, each checked directly every 15 minutes. This finds their new jobs within minutes. Set `watch_feed_boards: false` in `settings.yaml` to turn it off.
+
+A company the list does not know can go under `watch` in `settings.yaml`.
+
+To keep your private folder somewhere else, set the `APPLYBOT_HOME` environment variable to that folder.
+
+## Your data
+
+**What is stored.** Everything is in your private folder, unencrypted: the three files above, your job list with every answer (`applybot.db`), screenshots of filled forms (`screenshots`), and the browser window's own data (`browser`). Delete the folder to delete it all.
+
+**What leaves your computer.**
+
+- To find jobs, applybot reads public lists from GitHub, Greenhouse, Ashby and Lever. Those requests carry nothing about you beyond what any visit does.
+- To make a preview, it opens the real form in a hidden browser and types in your answers. It does not submit, attach your résumé, or let the page save what is typed. A box that suggests places or schools still sends what is typed into it, such as your city, to get the suggestions.
+- After you approve, your answers and résumé go to the site you are applying on. Some sites, such as Ashby, save each answer as it is typed, before the button is pressed.
+
+There is no account, no tracking and no AI service, and nothing is sent to the author. The review page only answers to your own computer.
+
+This repo is public. Never put your details in it, and don't post your private folder or a `rehearse --json` report in an issue.
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `command not found: uv` | Open a new terminal. If that doesn't help, install uv again |
+| `Fix these first:` | Each line names the file and what to change |
+| `the browser 'chrome' is not installed` | Install Chrome, or see "No Chrome?" above |
+| `Port 8765 is in use` | Applybot may already be running in another terminal. Otherwise change `port` in `settings.yaml` |
+| `could not reach ...` | Check your internet connection. A school or work network may block the site |
+| No jobs appear | Try `uv run applybot find`. If it lists nothing, loosen `term`, `categories` or `max_age_days` |
+| A job lands in "Finish by hand" or "Check these" | The note on it says why. Look for a confirmation email before you apply again |
+
+Found a bug? [Open an issue](https://github.com/charles0w/ceos-jobs/issues) with the command, the message and your system, without personal details.
+
+To update, run `git pull` and `uv sync`. To uninstall, delete this folder and your private folder.
+
+## For developers
 
 | File | Role |
 |---|---|
 | `applybot/answers.py` | Question to answer, or to "ask me" |
 | `applybot/scan.js`, `form.py` | Read, fill, verify and submit a form |
 | `applybot/worker.py` | The approval gate and daily limits |
-| `applybot/finder.py`, `links.py` | Feed, company boards, pasted links |
+| `applybot/rehearse.py` | The guard that catches the application during a rehearsal |
+| `applybot/finder.py`, `filters.py`, `names.py`, `links.py`, `net.py` | Feed, company boards, pasted links |
 | `applybot/web.py` | Review page, reachable from this computer only |
+| `applybot/config.py`, `ask.py`, `cli.py` | Settings, first-time questions, commands |
 
-```bash
-uv run pytest -n 4
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md) to run the tests. `docs/`, `db/`, `integration/` and `scripts/` hold [design notes](docs/README.md) for a larger project of the author's. Applybot does not use them.
 
-Tests use Playwright's Chromium (`uv run playwright install chromium`), or set `APPLYBOT_TEST_BROWSER` to a browser's path.
-
-## Status
-
-`applybot` is working software. The rest is still design: résumé tailoring, Gmail tracking, the shared Postgres pipeline, and the `/applications` page in `ceos-enterprise`. Applybot keeps its own SQLite file and does not report to the fleet yet. See `docs/PROJECT_PLAN.md` for the phases.
+[MIT license](LICENSE). Not affiliated with any site or company named here.

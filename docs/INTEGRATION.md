@@ -1,5 +1,7 @@
 # ceos-jobs → ceos-enterprise Integration
 
+> **Design note, not a guide.** Part of the author's plan for a larger project. See the [README](../README.md) for what is built.
+
 This document is the exact, copy-pasteable contract for plugging the **Jobs** agent (this repo, `ceos-jobs`) into the CEO's Enterprise fleet dashboard (`ceos-enterprise`, deployed at `ceos-enterprise.vercel.app`). It was written against the live `ceos-enterprise` source — `lib/agents.ts`, `lib/growth.ts`, `lib/registry.ts`, `lib/types.ts`, and `app/api/report/route.ts` — and the code blocks below match those files' types and `@vercel/postgres` `sql` tagged-template usage verbatim. Apply them as-is.
 
 ## How the fleet contract works
