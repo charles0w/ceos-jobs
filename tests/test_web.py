@@ -7,7 +7,7 @@ import time
 from html.parser import HTMLParser
 
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 from conftest import force, visitor
@@ -1004,7 +1004,7 @@ def test_skipping_from_the_list_keeps_your_place(live, put, store):
     live.get_by_text("Skipped: Co22").wait_for()
     assert before > 500 and abs(live.evaluate("scrollY") - before) < 5
     assert {i for i in ids if store.get(i)["status"] == "skipped"} == set(ids[20:23])
-    live.wait_for_function("document.title === '(37) Applications'")  # it comes with the next look at the list
+    expect(live).to_have_title("(37) Applications")  # it comes with the next look at the list
     assert rows(live).count() == 37
     assert live.get_by_label("Paste job links").input_value() == "https://half.typed"
     live.get_by_role("button", name="Undo").click()
@@ -1021,7 +1021,7 @@ def test_skipping_with_the_keyboard_moves_to_the_next_row(live, put, store):
     live.get_by_role("button", name="Skip: Co1,").focus()
     live.keyboard.press("Enter")
     live.get_by_text("Skipped: Co1").wait_for()
-    live.wait_for_function("document.activeElement.ariaLabel?.startsWith('Skip: Co2,')")
+    expect(live.get_by_role("button", name="Skip: Co2,")).to_be_focused()
     live.keyboard.press("Enter")
     live.get_by_text("Skipped: Co2").wait_for()
     live.keyboard.press("Enter")  # the last one, so the row before it is next
