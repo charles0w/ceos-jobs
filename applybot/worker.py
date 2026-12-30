@@ -445,7 +445,7 @@ class Worker:
             result = self.submit(job)
             if result != "later":
                 self.later.pop(job["id"], None)
-                notify(f"{job['company']}, {job['title']}: {STATUS.get(result, 'changed by you')}")
+                notify(f"{STATUS.get(result, 'Changed by you')}: {job['company']}, {job['title']}")  # a name in front could look like an option
             return result
         job = self.store.next("new", away)
         if job and (job["source"] == "you" or job["note"] or job["answers"] or

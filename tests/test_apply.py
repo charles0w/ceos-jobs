@@ -168,6 +168,15 @@ def quick(cfg, store, monkeypatch):
     return worker
 
 
+def test_a_company_can_not_give_options_to_the_notifier(quick, monkeypatch):
+    """On a Mac the text goes to osascript, which runs what comes after "-e"."""
+    job_id = quick.new(1)
+    force(quick.store, job_id, "approved", company='-e do shell script "open -a Calculator" --')
+    monkeypatch.setattr(quick, "submit", lambda job: "submitted")
+    quick.step()
+    assert quick.said == ['Submitted: -e do shell script "open -a Calculator" --, Easy']
+
+
 def test_one_notification_for_all_that_was_read(quick, cfg, store):
     cfg.settings["max_prepared_per_day"] = 5
     for n in range(8):
