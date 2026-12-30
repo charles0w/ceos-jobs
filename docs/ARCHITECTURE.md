@@ -65,7 +65,7 @@ stateDiagram-v2
     [*] --> yours: a site applybot can't fill in
     new --> questions: read, something is missing
     new --> ready: read, complete
-    new --> yours: the employer wants no automation, or the form needs a file of yours
+    new --> yours: the employer wants no automation
     new --> failed: could not be read
     yours --> new: its board was found after all
     questions --> ready: you answered
@@ -78,7 +78,7 @@ stateDiagram-v2
     approved --> submitting: Store.claim
     approved --> new: the form or the résumé changed
     approved --> questions: an answer brought up another question
-    approved --> yours: a CAPTCHA, or a box that would not take the answer
+    approved --> yours: a CAPTCHA, a file of yours, or a box that would not take the answer
     approved --> failed: something broke before the press
     submitting --> submitted: the site confirmed
     submitting --> check: no clear answer
