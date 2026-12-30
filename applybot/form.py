@@ -474,7 +474,7 @@ def flagged(page) -> list[str]:
     """What the site complains about right now, in its own words."""
     out = []
     for text in page.locator(FLAGGED).all_inner_texts():
-        text = re.sub(r"\s+", " ", text).strip()
+        text = clean(text)
         if text not in out:
             out.append(text)
     return out

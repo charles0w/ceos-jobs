@@ -315,7 +315,8 @@ class Store:
         with self.db() as db:
             return [r[0] for r in db.execute(
                 "SELECT ats FROM (SELECT ats, status, ROW_NUMBER() OVER (PARTITION BY ats ORDER BY updated_at DESC) n FROM jobs"
-                " WHERE (status IN ('questions','ready','yours','submitted','check') OR site_failed) AND source != 'past')"
+                " WHERE status IN ('questions','ready','yours','submitted','check','failed') AND source != 'past'"
+                " AND (status != 'failed' OR site_failed))"
                 " WHERE n <= 5 GROUP BY ats HAVING SUM(status IN ('check','failed')) >= 4")]
 
     def applied_to(self, company: str, except_id: int, statuses: tuple[str, ...] = SENT) -> list[dict]:

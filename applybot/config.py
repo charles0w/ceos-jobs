@@ -405,7 +405,6 @@ def _slips(cfg: Config) -> list[str]:
         ("education", "gpa_scale", r"\d{1,3}(\.\d+)?", "a number, like 4.0"),
         ("education", "graduation_year", r"20\d\d", "four digits, like 2028"),
         ("availability", "start_date", r"20\d\d-\d\d-\d\d", "a date like 2027-05-24"),
-        ("availability", "end_date", r"20\d\d-\d\d-\d\d", "a date like 2027-08-20"),
     ):
         value = here[name].get(key)
         if value not in (None, "", []) and not re.fullmatch(right, str(value).strip()):
