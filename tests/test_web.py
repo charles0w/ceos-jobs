@@ -995,7 +995,8 @@ def test_skipping_from_the_list_keeps_your_place(live, put, store):
     live.get_by_text("Skipped: Co22").wait_for()
     assert before > 500 and abs(live.evaluate("scrollY") - before) < 5
     assert {i for i in ids if store.get(i)["status"] == "skipped"} == set(ids[20:23])
-    assert rows(live).count() == 37 and live.title() == "(37) Applications"
+    live.wait_for_function("document.title === '(37) Applications'")  # it comes with the next look at the list
+    assert rows(live).count() == 37
     assert live.get_by_label("Paste job links").input_value() == "https://half.typed"
     live.get_by_role("button", name="Undo").click()
     live.get_by_role("button", name="Skip: Co22,").wait_for()
