@@ -486,7 +486,7 @@ class Resolver:
 
     def _age(self, q: str, f: Field):
         if not re.search(r"\b(18|eighteen)\+? (years|or (older|over|above))|(at least|age of|over|turned) (18|eighteen)\b|\b18\+", q) \
-                or re.search(r"experience|month|hours", q):
+                or re.search(r"experience|month|hours|work permit", q):
             return False, None
         over = yes_no(self.p["work"].get("over_18"))
         ask = main_question(f.label) or ""

@@ -1,0 +1,921 @@
+# Questions from application forms, and what applybot must answer. test_questions.py asks every one of them
+# for each of the made-up people in people.py. To add a rule, see "Add an answer rule" in CONTRIBUTING.md.
+#
+#   label    the question, word for word as the form shows it
+#   help     smaller text under the label
+#   kind     text, checkbox, date or file. Left out: a choice between `options`
+#   options  the choices. Left out: Yes and No
+#   place    where the job is, or a list of places to try. Left out: New York, NY
+#   company  left out: Acme
+#   answer   ask                          nobody is answered: the question is left to the person
+#            Yes                          everyone gets this answer
+#            {everyone: Yes, uk: No}      the others as listed, everyone else gets Yes
+#            {citizen: Yes, f1: No}       without `everyone`, whoever is not listed must be asked
+#   why      the reason, where it is not obvious
+#
+# Everything here is read as plain text, so Yes, No and 3.0 need no quotes.
+
+# -- Permission to work: visa, sponsorship, citizenship, export rules ------------------------------------
+
+- label: Are you legally authorized to work in the United States?
+  answer: {everyone: Yes, uk: No}
+- label: Are you legally eligible to work in the U.S.?
+  answer: {everyone: Yes, uk: No}
+- label: Will you now or in the future require visa sponsorship?
+  answer: {everyone: No, f1: Yes, f1_brief: Yes, uk: Yes}
+- label: Do you require sponsorship to work in the US?
+  answer: {everyone: No, f1: ask, f1_brief: ask, uk: Yes}
+- label: Are you authorized to work in the US without sponsorship?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: No}
+- label: Are you a U.S. citizen?
+  answer: {everyone: Yes, f1: No, f1_brief: No, green: No, uk: No}
+- label: Are you a U.S. Person (citizen or permanent resident)?
+  answer: {everyone: Yes, f1: No, f1_brief: ask, uk: No}
+- label: Will you now or in the future require sponsorship for employment visa status (e.g., H-1B)?
+  answer: {everyone: No, f1: Yes, f1_brief: Yes, uk: Yes}
+- label: Are you authorized to work in the country where this job is located?
+  answer: {everyone: Yes, uk: No}
+- label: Are you a U.S. citizen?
+  options: ["Yes, I am a citizen", "Yes, I am a permanent resident", No]
+  answer: {everyone: "Yes, I am a citizen", f1: No, f1_brief: No, green: No, uk: No}
+- label: Do you now, or will you in the future, require sponsorship for employment visa status (e.g., H-1B)?
+  answer: {everyone: No, f1: Yes, f1_brief: Yes, uk: Yes}
+- label: Do you now require visa sponsorship for employment?
+  answer: {everyone: No, f1_brief: ask, uk: Yes}
+  why: Now and later are different answers for a student visa.
+- label: Do you currently require sponsorship for employment visa status (e.g. H-1B visa, F1 visa, CPT)?
+  answer: {everyone: No, f1: ask, f1_brief: ask, uk: Yes}
+- label: Would you require visa sponsorship at any time in the future?
+  answer: {everyone: No, f1: Yes, f1_brief: Yes, uk: Yes}
+- label: Do you require sponsorship for employment visa status?
+  answer: {everyone: No, f1: ask, f1_brief: ask, uk: Yes}
+- label: Will you now or anytime after graduation require sponsorship for a work visa in the US?
+  answer: {everyone: No, f1: Yes, f1_brief: Yes, uk: Yes}
+- label: Will you require visa sponsorship to work for Acme?
+  answer: {everyone: No, f1: ask, f1_brief: ask, uk: Yes}
+- label: Are you currently eligible to work in the US on a long term basis?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: No}
+- label: Are you authorized to work in the United States without sponsorship?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: No}
+- label: Are you legally authorized to work in the United States without requiring current or future employer sponsorship?
+  answer: {everyone: Yes, f1: No, f1_brief: No, uk: No}
+- label: Are you authorized to work in the United States, on a full time basis without restriction?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: No}
+- label: Are you legally authorized to work in the United States for any employer?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: No}
+- label: "Are you a U.S. citizen? Note: This information is required by Federal contracts."
+  answer: {everyone: Yes, f1: No, f1_brief: No, green: No, uk: No}
+- label: Are you a US citizen, US national, legal permanent resident, asylee, or refugee?
+  answer: {everyone: Yes, f1: No, f1_brief: ask, uk: No}
+- label: This position may require access to export-controlled information. Are you a U.S. Person as defined by U.S. law?
+  answer: {everyone: Yes, f1: No, f1_brief: ask, uk: No}
+- label: Will you require CPT (Curricular Practical Training) work authorization under an F-1 visa to work in this role?
+  answer: {everyone: No, f1: ask, f1_brief: ask, uk: ask}
+- label: This position requires a U.S. security clearance. Are you currently a U. S. citizen?
+  answer: {everyone: Yes, f1: No, f1_brief: No, green: No, uk: No}
+- label: Does your work authorization require Acme to sponsor or renew an employment-based visa now or in the future?
+  answer: {everyone: No, f1: Yes, f1_brief: Yes, uk: Yes}
+- label: Are you able to provide proof of U.S. citizenship?
+  answer: {everyone: Yes, f1: No, f1_brief: No, green: No, uk: No}
+- label: If hired, can you provide proof of citizenship or verification of your legal right to work in the U.S.?
+  answer: {everyone: Yes, uk: ask}
+- label: Do you now, or will you in the future, need sponsorship to live and work in the United States?
+  answer: {everyone: No, f1: Yes, f1_brief: Yes, uk: Yes}
+- label: Will you require CPT Authorization from your school to work as an intern?
+  answer: {everyone: No, f1: ask, f1_brief: ask, uk: ask}
+- label: Are you a lawful permanent resident, refugee, asylee, or U.S. citizen?
+  answer: {everyone: Yes, f1: No, f1_brief: ask, uk: No}
+  why: The list means the same in any order.
+- label: Are you a refugee, asylee, lawful permanent resident or citizen of the United States?
+  answer: {everyone: Yes, f1: No, f1_brief: ask, uk: No}
+- label: Are you a protected individual as defined by 8 U.S.C. 1324b(a)(3) of U.S. law?
+  answer: {everyone: Yes, f1: No, f1_brief: ask, uk: No}
+- label: Are you a U.S. citizen, lawful permanent resident of the U.S., protected individual as defined by 8 U.S.C. 1324b(a)(3), or eligible to obtain the required authorizations from the U.S. Department of State as required to conform to U.S. Government space technology export regulations, including the International Traffic in Arms Regulations (ITAR)?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: ask}
+  why: An open last choice can still make a yes, but never a no.
+- label: Are you a U.S. person or can you obtain an export authorization?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: ask}
+- label: Are you authorized to work in the US without CPT or OPT?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: No}
+- label: Are you eligible to work in the US outside of CPT/OPT?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: No}
+- label: Are you authorized to work in the US without the use of OPT or CPT?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: No}
+- label: Are you authorized to work in the US without employer assistance?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: No}
+- label: Are you authorized to work in the US without needing an H-1B?
+  answer: {everyone: Yes, f1: ask, f1_brief: ask, uk: No}
+- label: Will you require sponsorship within the next 6 months?
+  answer: {everyone: No, f1: ask, f1_brief: ask, uk: Yes}
+- label: Do you need to renew your visa?
+  answer: {everyone: No, f1: ask, f1_brief: ask, uk: ask}
+- label: Will you require green card sponsorship?
+  answer: {everyone: No, f1: ask, f1_brief: ask, uk: ask}
+- label: Are you on a CPT/OPT/F1 visa?
+  answer: {everyone: No, f1: ask, f1_brief: ask, uk: ask}
+- label: Citizenship Status
+  options:
+    - (a) U.S. citizen or national of the United States
+    - (b) U.S. lawful permanent resident
+    - (c) Refugee under 8 U.S.C. 1157
+    - (d) Asylee under 8 U.S.C. 1158
+    - None of the above
+  answer:
+    everyone: (a) U.S. citizen or national of the United States
+    f1: None of the above
+    f1_brief: ask
+    green: (b) U.S. lawful permanent resident
+    uk: None of the above
+- label: Do you currently, or will you in the future, require an employer to sponsor your employment authorization to work in the United States?
+  options:
+    - No – I am authorized to work and will not require sponsorship now or in the future (e.g., U.S. citizen)
+    - Yes – I am authorized to work now, but will require sponsorship in the future (e.g., H-1B, OPT)
+    - Yes – I am not currently authorized to work in the U.S. and will require sponsorship
+    - N/A – I am not located in the U.S.
+  answer:
+    everyone: No – I am authorized to work and will not require sponsorship now or in the future (e.g., U.S. citizen)
+    f1: Yes – I am authorized to work now, but will require sponsorship in the future (e.g., H-1B, OPT)
+    f1_brief: Yes – I am authorized to work now, but will require sponsorship in the future (e.g., H-1B, OPT)
+    uk: ask
+- label: Are you legally authorized to work in the United States?
+  options:
+    - I am authorized to work in the United States for any employer
+    - I am authorized to work in the United States for my present employer only
+    - I require sponsorship to work in the United States
+    - I am not authorized to work in the United States
+    - My status to work in the United States is unknown
+  answer: {everyone: I am authorized to work in the United States for any employer, f1: ask, f1_brief: ask, uk: ask}
+- label: Are you legally authorised to work full-time in the country where this job is based?
+  options: ["Yes, no restriction.", "Yes, but I will need sponsorship in the future.", "No, I need sponsorship now."]
+  answer: {everyone: "Yes, no restriction.", f1: "Yes, but I will need sponsorship in the future.", f1_brief: ask, uk: "No, I need sponsorship now."}
+- label: Do you need visa sponsorship to work in the US?
+  options: ["I do not need sponsorship now, but will in the future", I need sponsorship now, I will never need sponsorship]
+  answer:
+    everyone: I will never need sponsorship
+    f1: I do not need sponsorship now, but will in the future
+    f1_brief: ask
+    uk: I need sponsorship now
+- label: Are you currently eligible to work in the United States?
+  options:
+    - Yes, I am currently eligible to work in the location where this role is based.
+    - No, I am not currently eligible to work in the location where this role is based.
+  answer:
+    everyone: Yes, I am currently eligible to work in the location where this role is based.
+    uk: No, I am not currently eligible to work in the location where this role is based.
+- label: Are you authorized to work in the US?
+  options: ["Yes, authorized for at least 3 years", No]
+  answer: {uk: No}
+  why: Nobody told us about the next 3 years.
+- label: Will you require visa sponsorship from Acme to begin this internship?
+  options: [Yes, No, Maybe/I don't know]
+  answer: {everyone: No, f1_brief: ask, uk: Yes}
+- label: Will you require Gelber Group to sponsor you for a visa now or in the future?
+  answer: {everyone: No, f1: Yes, f1_brief: Yes, uk: Yes}
+  why: The name of the employer is not a condition.
+- label: Are you authorized to work in the United States for Torc Robotics?
+  answer: {everyone: Yes, uk: No}
+  why: The name of the employer is not a condition.
+- label: Do you have the right to work in the UK?
+  answer: ask
+- label: Are you authorized to work in Canada?
+  answer: ask
+- label: Are you unable to work in the United States without restriction?
+  answer: ask
+  why: A no to this means yes to the usual question.
+- label: Are you not authorized to work in the United States?
+  answer: ask
+- label: Which countries are you a citizen of?
+  answer: ask
+- label: If yes, what type of visa do you hold?
+  answer: ask
+- label: Are you a citizen of Cuba, Iran, North Korea or Syria?
+  answer: ask
+- label: What is your current visa status?
+  answer: ask
+- label: Are you authorized to work in the country where this job is located?
+  place:
+    - London, UK
+    - Remote
+    - São Paulo
+    - Zürich
+    - Montréal, QC
+    - Kraków
+    - Edinburgh
+    - Nairobi
+    - New York, NY; London
+    - New York, NY, London
+    - New York, NY; Edinburgh
+    - ""
+  answer: ask
+- label: Are you authorized to work?
+  place: Toronto, Canada
+  answer: ask
+- label: Documentation, including proof of U.S. citizenship and a signed NDA, will be required
+  kind: checkbox
+  answer: ask
+  why: A tick box is a consent or a statement. That is never ours to give.
+- label: I am authorized to work in the United States
+  kind: checkbox
+  answer: ask
+- label: Do you require work authorization?
+  answer: ask
+  why: Permission to work, or help to get it?
+- label: Are you a U.S. Citizen currently residing in the U.S.?
+  answer: ask
+- label: Are you eligible to obtain and maintain a U.S. Government Clearance (Requires U.S Citizenship)?
+  answer: ask
+- label: Have you ever relinquished, abandoned, or lost citizenship, nationality or permanent residence in the United States?
+  answer: ask
+- label: Since obtaining your most recent citizenship, did you become a permanent resident in any other country/region?
+  answer: ask
+- label: Are you legally authorised to work in the US and able to work from the Houston office for the full internship?
+  answer: ask
+- label: Are you authorized to work in the US? Will you need sponsorship?
+  answer: ask
+- label: If your scope of work requires exposure to U.S. Controlled Technology and you are a Non-US Person, will you be able to help?
+  answer: ask
+- label: Are you authorized to work in Elbonia?
+  answer: ask
+- label: Work authorization under university programs (such as CPT) is granted solely by academic institutions.
+  answer: ask
+- label: I hereby authorize Acme to contact my previous employers and universities.
+  answer: ask
+- label: Do you attest to the following statement? Acme does not discriminate on account of citizenship status.
+  answer: ask
+- label: I have read and understand the Export Control statement included in the job description above.
+  answer: ask
+- label: Is your eligibility based on a work visa?
+  answer: ask
+- label: Are you a citizen of Cuba, Iran, Sudan or Syria?
+  answer: ask
+- label: Are you a natural born U.S. citizen?
+  answer: ask
+- label: Are you a U.S. citizen or eligible for citizenship?
+  answer: ask
+- label: Are you authorized to work overtime in the US?
+  answer: ask
+- label: Have you ever worked in the US without authorization?
+  answer: ask
+- label: Have you ever required sponsorship in the US?
+  answer: ask
+- label: Did you need visa sponsorship at your last job?
+  answer: ask
+- label: Do you have any restrictions on your authorization to work in the United States?
+  answer: ask
+- label: Is your authorization to work in the US temporary?
+  answer: ask
+- label: Would you accept the job without visa sponsorship?
+  answer: ask
+- label: Can you provide documentary proof today that you will never require sponsorship from Acme?
+  answer: ask
+- label: Are you a non-U.S. person?
+  answer: ask
+- label: Are you a non U.S. person?
+  answer: ask
+- label: Are you considered a non-U.S. Person under ITAR?
+  answer: ask
+- label: Are you a U.S. person who is not a citizen?
+  answer: ask
+- label: Are you a protected individual under U.S. law?
+  answer: ask
+- label: Are you authorized to work in the US for the next 3 years?
+  answer: ask
+- label: Are you authorized to work in the US for at least 24 months?
+  answer: ask
+- label: Will you be authorized to work in the US in 2029?
+  answer: ask
+- label: Are you authorized to work on ITAR-controlled technology in the US?
+  answer: ask
+- label: Are you authorized to work in the United States on export-controlled projects?
+  answer: ask
+- label: Are you eligible to work on U.S. government contracts?
+  answer: ask
+- label: Are you authorized to work in the US as a contractor?
+  answer: ask
+- label: Are you currently employed in the US without work authorization?
+  answer: ask
+- label: Do you require sponsorship, or are you authorized to work in the US?
+  answer: ask
+- label: Do you have US work authorization or require sponsorship?
+  answer: ask
+- label: Do you have US work authorization, such as OPT or CPT?
+  answer: ask
+- label: Do you require visa sponsorship or relocation assistance?
+  answer: ask
+- label: Do you require visa sponsorship or any other assistance?
+  answer: ask
+- label: Do you require relocation assistance or sponsorship?
+  answer: ask
+- label: Do you require sponsorship or any workplace accommodations?
+  answer: ask
+- label: Do you require support or sponsorship?
+  answer: ask
+- label: Do you need sponsorship for housing in the US?
+  answer: ask
+- label: Do you have experience working with refugees in the US?
+  answer: ask
+- label: By typing my name below, I confirm that the facts in this application are true. I authorize Acme to verify them.
+  kind: text
+  answer: ask
+- label: I certify that the facts set forth in this Application for Employment are true and complete. The employer may check my authorization to work.
+  kind: text
+  answer: ask
+- label: Is there any other context you’d like to share about your U.S. Immigration sponsorship needs?
+  kind: text
+  answer: ask
+- label: "If Citizenship Status Other, please explain:"
+  kind: text
+  answer: ask
+- label: Which statement about your status in the US is true?
+  options: [I am not a U.S. citizen, I am a citizen of another country, I am a U.S. citizen]
+  answer: ask
+- label: If you are a foreign national, will you now or in the future require sponsorship for employment visa status?
+  options:
+    - Yes-I hold a temporary visa status that expires, and I will require sponsorship now or in the future
+    - No-I hold a visa status that provides work authorization and will never require sponsorship
+    - N/A-I am a US citizen or US Resident (Green Card holder)
+  answer: ask
+- label: Do You Require Sponsorship For Housing In The US?
+  answer: ask
+  why: Every Word Is Capitalized here, so capitals say nothing.
+- label: Will you now or in the future require sponsorship?
+  place: ["London, UK; New York, NY", Remote, "Bengaluru, IN"]
+  answer: ask
+  why: We only know about the United States.
+- label: Do you require visa sponsorship (e.g. H-1B in the US) to work in the country to which you are applying?
+  place: London, UK
+  answer: ask
+- label: Will you require sponsorship in the country specified for this position? For example, in the U.S. an H-1B.
+  place: London, UK
+  answer: ask
+- label: Are you authorized to work for US?
+  place: London, UK
+  answer: ask
+- label: Are you a U.S. citizen?
+  options: [Yes]
+  answer: ask
+  why: A list with one choice is a statement.
+
+# -- Where the work is: moving, coming to the office -----------------------------------------------------
+
+- label: Are you willing to relocate?
+  answer: {sam: Yes, citizen: Yes, f1: No, uk: Yes, minor: No}
+- label: This role requires you to work onsite 5 days a week at our San Jose location. Is that a requirement you can meet?
+  answer: {sam: Yes, citizen: Yes}
+  why: Needs a yes to both moving and working on site.
+- label: Are you willing to work onsite 5 days per week?
+  answer: {sam: Yes, citizen: Yes}
+- label: Are you willing to relocate?
+  place: Austin, TX
+  answer: {sam: Yes, citizen: Yes, f1: No, uk: Yes, minor: No}
+- label: Are you willing to relocate?
+  place: San Jose, CA
+  answer: {sam: Yes, citizen: Yes, uk: Yes}
+  why: Those who will not move may live near enough already.
+- label: Are you local or willing to relocate?
+  place: Austin, TX
+  answer: {sam: Yes, citizen: Yes, uk: Yes}
+- label: Are you willing to relocate?
+  options: [Yes, No, "Not applicable, I wouldn't need to relocate"]
+  place: Austin, TX
+  answer: {sam: Yes, citizen: Yes, f1: No, minor: No}
+- label: Are you willing to relocate?
+  options: ["Yes, I am willing to relocate", No]
+  answer: {sam: "Yes, I am willing to relocate", citizen: "Yes, I am willing to relocate", f1: No, uk: "Yes, I am willing to relocate", minor: No}
+- label: Are you willing to relocate?
+  options: ["Yes, and I live nearby", No]
+  answer: {f1: No, minor: No}
+  why: We cannot say that the rest of the choice is true.
+- label: If no, are you willing to relocate?
+  answer: ask
+- label: Are you willing to work onsite and travel?
+  answer: ask
+- label: If hired for this position, are you willing to self-relocate?
+  answer: ask
+- label: "Please acknowledge the following: all new hires come onsite for orientation. Are you able to meet this requirement?"
+  answer: ask
+- label: Are you able to work onsite, including night shifts?
+  answer: ask
+- label: Are you able to work on-site 7 days a week?
+  answer: ask
+- label: Are you willing to work onsite at least 5 days a week?
+  answer: ask
+- label: Are you willing to work onsite or only remote?
+  answer: ask
+- label: Do you prefer remote or are you open to in-person work?
+  answer: ask
+- label: Are you comfortable working on-site in a facility with hazardous chemicals?
+  answer: ask
+- label: Are you able to work on-site in Houston with your own transportation?
+  answer: ask
+- label: Are you able to work onsite starting January 5?
+  answer: ask
+- label: Are you able to work onsite immediately?
+  answer: ask
+- label: Are you comfortable working from the office in Bangalore?
+  answer: ask
+- label: Are you willing to work from our London office?
+  answer: ask
+- label: Are you willing to work from our Nairobi office?
+  answer: ask
+- label: This role requires night shifts onsite. Are you able to meet this requirement?
+  answer: ask
+- label: Are you willing to relocate to Edinburgh?
+  answer: ask
+- label: Are you willing to relocate now?
+  answer: ask
+- label: Are you willing to relocate outside the US?
+  answer: ask
+- label: Are you open to relocating our office?
+  answer: ask
+- label: Are you able to work onsite every day?
+  answer: ask
+- label: Are you willing to relocate or work remotely?
+  answer: ask
+- label: Are you able to work on-site at our office for 12 weeks this summer?
+  answer: ask
+- label: Are you able to commute to Seattle for an in-person internship?
+  options: [Yes, No - willing to relocate]
+  answer: ask
+- label: Are you willing to relocate?
+  place:
+    - London, UK
+    - São Paulo
+    - Zürich
+    - Montréal, QC
+    - Kraków
+    - Edinburgh
+    - Nairobi
+    - New York, NY; London
+    - New York, NY, London
+    - New York, NY; Edinburgh
+    - Remote
+    - ""
+    - New York, NY; London, UK
+  answer: ask
+- label: Are you willing to relocate?
+  options: [Yes, No, "Not applicable, I wouldn't need to relocate"]
+  place: Berkeley, CA
+  answer: ask
+  why: Someone who lives there should be able to pick the third choice.
+- label: Are you able to work onsite?
+  place:
+    - São Paulo
+    - Zürich
+    - Montréal, QC
+    - Kraków
+    - Edinburgh
+    - Nairobi
+    - New York, NY; London
+    - New York, NY, London
+    - New York, NY; Edinburgh
+    - Remote
+    - ""
+  answer: ask
+- label: Are you willing to relocate to London?
+  answer: ask
+
+# -- Studies: school, degree, grades, graduation ---------------------------------------------------------
+
+- label: GPA
+  kind: text
+  answer: {everyone: 3.8, f1: 3.4, f1_brief: 3.4, green: 3.0, uk: ask, phd: 4.9, minor: 3.95}
+- label: Expected graduation date
+  kind: text
+  answer: {everyone: May 2028, f1: December 2027, f1_brief: December 2027, green: May 2029, uk: June 2027, phd: May 2030, minor: May 2030}
+- label: Degree
+  options: [Bachelor's, Master's]
+  answer: {everyone: Bachelor's, phd: ask}
+- label: Degree
+  options: [Associate, PhD]
+  answer: {phd: PhD}
+  why: No bachelor's on offer.
+- label: Are you currently enrolled in a PhD program?
+  answer: {everyone: No, phd: Yes}
+- label: Are you currently enrolled in a Bachelors or Masters program?
+  answer: {everyone: Yes, phd: No}
+- label: Are you graduating in Spring 2028 or later?
+  answer: {everyone: Yes, f1: No, f1_brief: No, uk: No}
+- label: Are you currently enrolled in a bachelor's degree program with anticipated graduation between December 2027 and June 2028?
+  answer: {everyone: Yes, green: No, uk: No, phd: No, minor: No}
+- label: Is your current GPA a 3.0 or above?
+  answer: {everyone: Yes, f1_brief: ask, uk: ask, phd: ask}
+- label: What is your GPA?
+  options: [< 3.0, 3.0 - 3.4, 3.5 - 3.9, 4.0 - 4.4, 4.5 - 5.0, Other / Not Applicable]
+  answer: {sam: 3.5 - 3.9, citizen: 3.5 - 3.9, f1: 3.0 - 3.4, green: 3.0 - 3.4, phd: 4.5 - 5.0}
+- label: What is your GPA on a 4-point scale?
+  options: [2.9 or Below, 3.0 - 3.4, 3.5 - 4.0]
+  answer: {sam: 3.5 - 4.0, citizen: 3.5 - 4.0, f1: 3.0 - 3.4, green: 3.0 - 3.4, minor: 3.5 - 4.0}
+- label: What is your GPA?
+  options: [Below 3.2, 3.21 - 3.5, 3.51+]
+  answer: {sam: 3.51+, citizen: 3.51+, f1: 3.21 - 3.5, green: Below 3.2, minor: 3.51+}
+- label: What is your expected graduation date?
+  options: [Before Fall 2027, Fall 2027, Spring 2028, Summer 2028, After Summer 2028]
+  answer: {everyone: After Summer 2028, sam: Spring 2028, citizen: Spring 2028, f1: Fall 2027, f1_brief: Fall 2027, uk: Before Fall 2027}
+- label: What is your expected graduation month and year?
+  options: [December 2027, May/June 2028, January 2029 or later, Other]
+  answer: {everyone: January 2029 or later, sam: May/June 2028, citizen: May/June 2028, f1: December 2027, f1_brief: December 2027, uk: ask}
+- label: When do you graduate?
+  options: [Sept - Dec 2027, Jan - April 2028, May - Aug 2028, Other]
+  answer: {sam: May - Aug 2028, citizen: May - Aug 2028, f1: Sept - Dec 2027, f1_brief: Sept - Dec 2027}
+- label: What is your anticipated graduation year?
+  options: [2026 & earlier, 2027, 2028, 2029+, Already graduated]
+  answer: {everyone: 2027, sam: 2028, citizen: 2028, green: 2029+, phd: 2029+, minor: 2029+}
+- label: Current Level of Education
+  options: [Some College, Pursuing Bachelors degree, Bachelors Degree, Masters Degree]
+  answer: {everyone: Pursuing Bachelors degree, phd: ask}
+- label: When do you expect to graduate with your PhD?
+  options: [2028, 2029, 2030]
+  answer: {phd: 2030}
+- label: What degree are you currently pursuing?
+  options: [Undergraduate, Master's, PhD, Other]
+  answer: {everyone: Undergraduate, phd: PhD}
+- label: Please identify the highest degree currently in progress.
+  options: [BA currently pursuing, BS currently pursuing, PhD received, PhD currently pursuing]
+  answer: {phd: PhD currently pursuing}
+- label: Undergraduate GPA
+  kind: text
+  answer: {sam: 3.8, citizen: 3.8, f1: 3.4, f1_brief: 3.4, green: 3.0, minor: 3.95}
+- label: Graduation Date (MM/YYYY)
+  kind: text
+  answer: {everyone: 05/2028, f1: 12/2027, f1_brief: 12/2027, green: 05/2029, uk: 06/2027, phd: 05/2030, minor: 05/2030}
+- label: What was your high school GPA?
+  kind: text
+  answer: ask
+- label: Are you currently a student at an accredited university studying nursing?
+  answer: ask
+- label: Is your GPA at least 3.0 out of 5.0?
+  answer: ask
+- label: Are you a full-time student?
+  answer: ask
+- label: Will you graduate after the internship and start full-time?
+  answer: ask
+- label: Is your current GPA at least 3.0 in your computer science courses?
+  answer: ask
+- label: If you selected “Other” above, please enter your anticipated graduation month and year.
+  kind: text
+  answer: ask
+- label: How soon after your graduation date can you start?
+  kind: text
+  answer: ask
+- label: What is your intended undergraduate minor, and when did you choose it?
+  kind: text
+  answer: ask
+- label: Which university did you visit?
+  kind: text
+  answer: ask
+- label: When can you start school?
+  kind: text
+  answer: ask
+- label: When is the date of your graduation ceremony?
+  kind: text
+  answer: ask
+- label: What GPA do you expect?
+  kind: text
+  answer: ask
+- label: What city and state is the college/university located in?
+  kind: text
+  answer: ask
+- label: If you're a current student please outline the program and expected year of graduation.
+  kind: text
+  answer: ask
+- label: Highest degree currently held
+  kind: text
+  answer: ask
+- label: GPA in %
+  kind: text
+  answer: ask
+- label: Percentage GPA
+  kind: text
+  answer: ask
+- label: GPA / 100
+  kind: text
+  answer: ask
+- label: GPA out of 4.3
+  kind: text
+  answer: ask
+  why: Nobody here has a 4.3 scale, and we never convert a grade.
+- label: Please list your current cumulative GPA.
+  options: [0-09, 10-19, 80 - 89, 90 - 100]
+  answer: ask
+- label: What is the highest level of education you currently hold?
+  options: [High School Diploma, Some College, Associate's Degree, Bachelor's Degree, Master's Degree, PhD]
+  answer: ask
+  why: Someone still studying does not hold the degree yet.
+- label: What is the highest degree you currently have?
+  options: [High School Diploma, Some College, Associate's Degree, Bachelor's Degree, Master's Degree, PhD]
+  answer: ask
+- label: What is your current level of education?
+  options: [High School Diploma, Some College, Associate's Degree, Bachelor's Degree, Master's Degree, PhD]
+  answer: ask
+- label: What degree do you currently hold?
+  options: [High School Diploma, Some College, Associate's Degree, Bachelor's Degree, Master's Degree, PhD]
+  answer: ask
+- label: What degree will you pursue after your internship?
+  options: [High School Diploma, Some College, Associate's Degree, Bachelor's Degree, Master's Degree, PhD]
+  answer: ask
+- label: What is your highest level of education completed?
+  options: [High School Diploma/GED, Bachelors Degree, PHD]
+  answer: ask
+- label: Expected graduation date
+  kind: date
+  answer: ask
+- label: School & Expected Graduation Date
+  kind: text
+  answer: ask
+  why: Answering only the date would leave out the school.
+- label: University and graduation year
+  kind: text
+  answer: ask
+- label: Graduation date and school
+  kind: text
+  answer: ask
+- label: Degree and expected graduation date
+  kind: text
+  answer: ask
+- label: Name of school / graduation year
+  kind: text
+  answer: ask
+
+# -- Start date ------------------------------------------------------------------------------------------
+
+- label: What is your earliest start date?
+  kind: date
+  answer: {citizen: 2027-05-24}
+- label: What is your earliest start date (MM/DD/YYYY)?
+  kind: text
+  answer: {citizen: 05/24/2027}
+- label: What is your earliest available start date?
+  options: [April 2027, May 2027]
+  answer: {citizen: May 2027}
+- label: Please include your earliest start date and latest end date.
+  kind: text
+  answer: ask
+- label: Desired start date
+  kind: text
+  answer: ask
+
+# -- Earlier work at the company -------------------------------------------------------------------------
+
+- label: Have you previously been employed by Acme?
+  answer: No
+- label: Have you ever worked here?
+  answer: No
+- label: Have you worked at Acme?
+  options: [I have never worked at Acme, I am a current Acme employee]
+  answer: I have never worked at Acme
+- label: Do you have any relatives employed by Acme?
+  answer: ask
+- label: Are you currently employed by a client, partner, or competitor of Acme?
+  answer: ask
+- label: Have you ever worked for Acme or any of its affiliates?
+  answer: ask
+- label: Have you previously worked at a government agency?
+  answer: ask
+- label: Have you previously worked at Initech?
+  company: Initech
+  answer: ask
+  why: Sam's profile lists Initech Capital as a past employer.
+- label: Have you worked for Acme's competitors?
+  answer: ask
+
+# -- Age -------------------------------------------------------------------------------------------------
+
+- label: Are you at least 18 years old?
+  answer: {everyone: Yes, minor: No}
+- label: At the time of application, are you 18+ years of age?
+  answer: {everyone: Yes, minor: No}
+- label: Are you over the age of 18 ?
+  answer: {everyone: Yes, minor: No}
+- label: On June 1st, 2027, will you be at least 18 years of age?
+  answer: {everyone: Yes, minor: ask}
+- label: Are you under 18 years of age?
+  answer: ask
+- label: If under 18 years of age, can you furnish a work permit to authorize your employment
+  answer: ask
+- label: Do you have 18 years of experience?
+  answer: ask
+- label: Are you between 16 and 18 years of age?
+  answer: ask
+- label: Were you at least 18 years old when you started college?
+  answer: ask
+- label: Are you a U.S. citizen under 18?
+  answer: ask
+- label: Are you at least 18 years of age and able to lift 50 pounds?
+  answer: ask
+- label: Are you at least 18 years old with a valid driver's license?
+  answer: ask
+- label: Are you at least 18 years old and have a high school diploma?
+  answer: ask
+- label: Are you 18 years or older and enrolled in a PhD program?
+  answer: ask
+- label: Are you at least 18 years of age and a resident of California?
+  answer: ask
+- label: Are you at least 18 or at least 21 years old?
+  answer: ask
+
+# -- How you heard about the job -------------------------------------------------------------------------
+
+- label: How did you hear about us?
+  kind: text
+  answer: Company website
+- label: How did you hear about this job?
+  options: [LinkedIn, Acme Careers Page, Acme employee, Other]
+  answer: Acme Careers Page
+- label: How did you hear about this job?
+  options: [LinkedIn, University Careers Page, Other]
+  answer: Other
+- label: "Other: How did you hear about this opportunity?"
+  kind: text
+  answer: ask
+- label: How did you hear about this role in more details
+  kind: text
+  answer: ask
+- label: How did you learn Python?
+  kind: text
+  answer: ask
+- label: How did you find your last internship?
+  kind: text
+  answer: ask
+- label: How did you find the assessment?
+  kind: text
+  answer: ask
+- label: How did you hear back from us last time?
+  kind: text
+  answer: ask
+- label: How did you hear about us?
+  options: [Company website]
+  answer: ask
+  why: A list with one choice is a statement.
+
+# -- Voluntary questions about you: gender, race, veteran, disability ------------------------------------
+
+- label: Gender
+  options: [Male, Female, Decline To Self Identify]
+  answer: {citizen: Decline To Self Identify, f1: Female}
+- label: Veteran Status
+  options: [I am not a protected veteran, I identify as one or more of the classifications, I don't wish to answer]
+  answer: {citizen: I don't wish to answer, f1: I am not a protected veteran}
+- label: Disability Status
+  options:
+    - Yes, I have a disability, or have had one in the past
+    - No, I do not have a disability and have not had one in the past
+    - I do not want to answer
+  answer: {citizen: I do not want to answer, f1: "No, I do not have a disability and have not had one in the past"}
+- label: Do you have experience working with veterans?
+  answer: ask
+- label: Have you worked with veterans before?
+  answer: ask
+- label: Do you have experience teaching students with a disability?
+  answer: ask
+- label: Do you live with a person with a disability?
+  answer: ask
+- label: Are you related to a veteran?
+  answer: ask
+- label: Are you a veteran developer?
+  answer: ask
+- label: Do you speak to Hispanic customers?
+  answer: ask
+- label: Did a recruiter ask about your disability accommodations at your last job in 2020 when you were employed by us as an intern?
+  answer: ask
+- label: What gender studies classes have you taken?
+  kind: text
+  answer: ask
+- label: Race you have run
+  kind: text
+  answer: ask
+
+# -- Name, contact and address ---------------------------------------------------------------------------
+
+- label: First Name
+  kind: text
+  answer: {everyone: Sam, green: José, uk: Siân, phd: Madonna}
+- label: Legal last name
+  kind: text
+  answer: {everyone: Lee, f1: Rao-Iyer, green: Núñez, uk: ap Rhys, phd: ask}
+- label: Full name
+  kind: text
+  answer: {everyone: Sam Lee, f1: Sam Rao-Iyer, green: José Núñez, uk: Siân ap Rhys, phd: Madonna}
+- label: E-mail
+  kind: text
+  answer: sam@example.com
+- label: LinkedIn Profile
+  kind: text
+  answer: linkedin.com/in/sam
+- label: Postal Code
+  kind: text
+  answer: {everyone: 94704, uk: LS2 9JT}
+- label: Please select your State
+  options: [California, Michigan]
+  answer: {everyone: California, uk: ask}
+- label: Please confirm your City and State
+  kind: text
+  answer: {everyone: "Berkeley, California", uk: "Leeds, West Yorkshire"}
+- label: Please confirm which country you currently reside in
+  options: [Albania, United States]
+  answer: {everyone: United States, f1: ask, uk: ask}
+- label: What country do you currently reside in?
+  options: [Canada, United Kingdom, United States of America]
+  answer: {everyone: United States of America, f1: ask, uk: United Kingdom}
+  why: The phone of f1 has an Indian code, and "Country" may be the code.
+- label: If located in the US, in what city and state do you reside?
+  kind: text
+  answer: {everyone: "Berkeley, California", uk: ask}
+- label: Family name
+  kind: text
+  answer: {everyone: Lee, f1: Rao-Iyer, green: Núñez, uk: ap Rhys, phd: ask}
+- label: Last Name
+  kind: text
+  answer: {everyone: Lee, f1: Rao-Iyer, green: Núñez, uk: ap Rhys, phd: ask}
+- label: Full Name
+  kind: text
+  answer: {everyone: Sam Lee, f1: Sam Rao-Iyer, green: José Núñez, uk: Siân ap Rhys, phd: Madonna}
+- label: Preferred First Name
+  kind: text
+  answer: {everyone: Sam, green: José, uk: Siân, phd: Madonna}
+- label: Full Name
+  help: What is your full name?
+  kind: text
+  answer: {everyone: Sam Lee, f1: Sam Rao-Iyer, green: José Núñez, uk: Siân ap Rhys, phd: Madonna}
+- label: Email
+  help: What is your email address?
+  kind: text
+  answer: sam@example.com
+- label: Full Name (First Name & Last Name)
+  kind: text
+  answer: {everyone: Sam Lee, f1: Sam Rao-Iyer, green: José Núñez, uk: Siân ap Rhys, phd: Madonna}
+- label: Legal Surname
+  kind: text
+  answer: {everyone: Lee, f1: Rao-Iyer, green: Núñez, uk: ap Rhys, phd: ask}
+- label: Did a friend refer you?
+  answer: ask
+- label: Emergency contact phone
+  kind: text
+  answer: ask
+- label: Name a project you are proud of
+  kind: text
+  answer: ask
+- label: Reference email
+  kind: text
+  answer: ask
+- label: GitHub
+  kind: text
+  answer: ask
+- label: Do you live nearby?
+  options: ["Yes, I am a citizen", "Yes, I am a permanent resident", No]
+  answer: ask
+- label: Please include where you will be located during the internship (city, state).
+  kind: text
+  answer: ask
+- label: What is your permanent address?
+  kind: text
+  answer: ask
+- label: Legal name of employer
+  kind: text
+  answer: ask
+- label: We are accepting candidates throughout the state of Oklahoma. Where do you live in Oklahoma?
+  kind: text
+  answer: ask
+- label: Legal Name (if different than above)
+  kind: text
+  answer: ask
+- label: What state and country do you currently reside in?
+  options: [United States, United Kingdom, USA-CA]
+  answer: ask
+- label: Please provide your full legal name as it appears on your government ID
+  kind: text
+  answer: ask
+- label: Location
+  help: Which office do you prefer?
+  kind: text
+  answer: ask
+  why: The text under the label asks something else.
+- label: Email
+  help: Is this your school address?
+  kind: text
+  answer: ask
+  why: The text under the label asks something else.
+- label: Name
+  help: Who referred you?
+  kind: text
+  answer: ask
+  why: The text under the label asks something else.
+
+# -- Résumé and other files ------------------------------------------------------------------------------
+
+- label: Resume/CV
+  kind: file
+  answer: résumé
+- label: Résumé
+  kind: file
+  answer: résumé
+- label: Cover Letter
+  kind: file
+  answer: ask
+- label: Transcript
+  kind: file
+  answer: ask
+- label: Resume and cover letter in one file
+  kind: file
+  answer: ask
+  why: The résumé alone would be half of it.

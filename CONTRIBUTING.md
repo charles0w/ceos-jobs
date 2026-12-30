@@ -15,7 +15,17 @@ On Linux, add `--with-deps` if the browser does not start. To use a browser you 
 - Consent boxes are always the person's.
 - Never press Submit twice.
 - No CAPTCHA solving, and nothing that hides the automation.
-- `rehearse.py` treats any request it does not recognize as a write, and blocks it. Don't loosen that.
+- `guard.py` treats any request it does not recognize as a write, and blocks it. Don't loosen that.
+
+## Add an answer rule
+
+The rules are in `applybot/answers.py`. The questions they are tested with are in `tests/questions.yaml`, and each is asked for all the made-up people in `tests/people.py`. If only you need an answer, put it in your own `answers.yaml` instead.
+
+1. Add the question to `tests/questions.yaml` first, word for word from a real form, with the right answer for each person. Write `ask` where the profile does not settle it. Run `uv run pytest tests/test_questions.py` and see it fail.
+2. Write the rule until it passes.
+3. Add at least two look-alikes with `answer: ask`: questions with nearly the same words that your rule must leave blank. For "Are you at least 18 years old?" these are "Do you have 18 years of experience?" and "Are you at least 18 years old with a valid driver's license?".
+
+A test fails when two topics (permission to work, age, studies and so on) want the same question. Make your rule narrower then. A rule that is not sure returns nothing. A blank costs the person a few seconds, a wrong answer can cost them the job.
 
 ## Changes
 
