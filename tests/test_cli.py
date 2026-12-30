@@ -581,9 +581,10 @@ def test_check_points_out_a_value_cut_off_by_a_comment(cfg):
 
 def test_the_examples_in_the_answers_file_work_as_they_are(cfg):
     path = cfg.home / "answers.yaml"
-    path.write_text(path.read_text(encoding="utf-8").replace('# - match: "relat', '- match: "relat', 1).replace('#   answer: "No"', '  answer: "No"', 1),
-                    encoding="utf-8")
-    assert [a["answer"] for a in config.load().answers] == ["No"]
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(line.removeprefix("# ") if line.startswith(("# - match: '", '#   answer: "No"')) or "works for me" in line
+                              else line for line in lines), encoding="utf-8")
+    assert [a["answer"] for a in config.load().answers] == ["The rate in the posting works for me.", "No", "No"]
 
 
 def test_init_without_anyone_to_answer_still_makes_the_files(tmp_path, monkeypatch):
