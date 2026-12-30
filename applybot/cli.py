@@ -6,19 +6,24 @@ import http.client
 import json
 import logging
 import os
+import platform
 import re
+import secrets
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import webbrowser
+from importlib import metadata
 from pathlib import Path
 
 from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
 
-from . import config, finder, links
+from . import config, finder, links, log
 from .answers import missing
 from .net import BadReply
 from .store import NewerFile, Store
@@ -46,27 +51,54 @@ def network(err: Exception, what: str) -> str:
     return f"{what} sent something I can't read"
 
 
-def browser_trouble(settings: dict) -> str | None:
+def versions() -> str:
+    code = Path(__file__).parents[1]
+    commit = ""
+    if (code / ".git").exists():
+        try:
+            commit = subprocess.run(["git", "-C", str(code), "describe", "--always", "--dirty", "--exclude=*"], text=True,
+                                    capture_output=True, timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return (f"applybot {metadata.version('applybot')}" + (f" ({commit})" if commit else "")
+            + f", Python {platform.python_version()}, Playwright {metadata.version('playwright')}, {platform.platform()}")
+
+
+class Versions(argparse.Action):
+    def __call__(self, parser, *_):
+        print(versions())
+        parser.exit()
+
+
+def browser_version(settings: dict) -> str:
     """Open and close a hidden browser, so a missing one is reported before any job is touched."""
     path, channel = settings["browser_path"], settings["browser_channel"]
     try:
         with sync_playwright() as pw:
-            pw.chromium.launch(**({"executable_path": path} if path else {"channel": channel} if channel else {})).close()
+            browser = pw.chromium.launch(**config.browser_options(settings))
+            browser.close()
+            return f"{'browser_path' if path else channel or 'chromium'} {browser.version}"
     except BrowserError as err:
-        own = config.COMMAND.replace("applybot", "playwright install chromium")
-        text = str(err)
-        if "missing dependencies" in text:
-            return f"the browser needs system files that are missing. Run: {own} --with-deps"
-        if channel and not path and "Unsupported chromium channel" in text:
-            return (f"browser_channel in settings.yaml is {channel!r}, which is not a browser I know. Use chrome or msedge, "
-                    f'or run `{own}` and set it to "".')
-        if channel and not path and re.search("is not (found|supported)", text):
-            return (f"the browser {channel!r} is not installed. Install Google Chrome, or run `{own}` and set "
-                    'browser_channel: "" in settings.yaml.')
-        if "Executable doesn't exist" in text and not path:
-            return f"the browser is not installed. Run: {own}"
-        return f"the browser did not start: {text.splitlines()[0]}"
-    return None
+        raise Stop(_browser_trouble(str(err), path, channel)) from err
+
+
+def _browser_trouble(text: str, path: str, channel: str) -> str:
+    own = config.COMMAND.replace("applybot", "playwright install chromium")
+    if "missing dependencies" in text:
+        return f"the browser needs system files that are missing. Run: {own} --with-deps"
+    if "sandboxing failed" in text or "without --no-sandbox" in text:
+        return (f"{channel} could not start its sandbox, which keeps the pages it opens away from your files. Run applybot "
+                f"from your own account, not as root. If you already do, run `{own}` and set browser_channel: \"\" in "
+                "settings.yaml. That browser works without a sandbox.")
+    if channel and not path and "Unsupported chromium channel" in text:
+        return (f"browser_channel in settings.yaml is {channel!r}, which is not a browser I know. Use chrome or msedge, "
+                f'or run `{own}` and set it to "".')
+    if channel and not path and re.search("is not (found|supported)", text):
+        return (f"the browser {channel!r} is not installed. Install Google Chrome, or run `{own}` and set "
+                'browser_channel: "" in settings.yaml.')
+    if "Executable doesn't exist" in text and not path:
+        return f"the browser is not installed. Run: {own}"
+    return f"the browser did not start: {text.splitlines()[0]}"
 
 
 def no_screen() -> bool:
@@ -97,6 +129,47 @@ def only_copy(cfg):
     return held
 
 
+def search_trouble(text: str) -> None:
+    """The finder names companies and jobs in what it says, so the log only gets the site and the kind of error."""
+    print(text)
+    site = re.match(r"(feed|greenhouse|ashby|lever)[:/]", text)
+    log.trouble(f"search {site[1]}" if site else "search", sys.exc_info()[1])
+
+
+def look_once(store, settings: dict) -> None:
+    try:
+        if added := finder.sweep(store, settings, log=search_trouble):
+            print(f"{added} new job{'s' if added > 1 else ''}")
+            log.say(f"search: {added} new")
+    except Exception as err:  # one bad round must not end the search
+        print(f"Looking for jobs failed, will try again: {err}", file=sys.stderr)
+        log.trouble("search", err)
+
+
+def keep_working(worker) -> None:
+    """One step after another, for months. Trouble that lasts, like a full disk, only makes it wait longer in between."""
+    from .worker import why
+    wait = 30
+    while True:
+        try:
+            result = worker.step()
+            worker.trouble, wait = None, 30
+            if result is None:
+                time.sleep(2)
+            continue
+        except Exception as err:  # for example, Chrome was updating. A pressed Submit is never retried.
+            said = why(err).splitlines()[0]
+            worker.trouble = (worker.trouble[0] if worker.trouble else time.time()), said
+            print(f"{time.strftime('%H:%M')} Something went wrong, will try again: {said}", file=sys.stderr)
+            log.trouble("step", err)
+        try:
+            worker.recover()
+        except Exception as err:
+            log.trouble("recover", err)
+        time.sleep(wait)
+        wait = min(wait * 2, 600)
+
+
 def _run(cfg, store) -> None:
     from werkzeug.serving import make_server
 
@@ -104,40 +177,30 @@ def _run(cfg, store) -> None:
     from .plan import read_again_if_changed
     from .worker import Worker
 
-    port = cfg.settings["port"]
-    server = make_server("127.0.0.1", port, create(cfg, store), threaded=True)
+    port, once = cfg.settings["port"], secrets.token_urlsafe(32)
+    worker = Worker(cfg, store)
+    server = make_server("127.0.0.1", port, create(cfg, store, worker.notes, once), threaded=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def look():
         while True:
-            try:
-                if added := finder.sweep(store, cfg.settings):
-                    print(f"{added} new job{'s' if added > 1 else ''}")
-            except Exception as err:  # one bad round must not end the search
-                print(f"Looking for jobs failed, will try again: {err}", file=sys.stderr)
+            look_once(store, cfg.settings)
             time.sleep(30)
 
     threading.Thread(target=look, daemon=True).start()
     # Not "localhost": another program may answer to that name over IPv6.
-    print(f"Review applications at http://127.0.0.1:{port}  (Ctrl+C to stop)")
+    page = f"http://127.0.0.1:{port}/?key="
+    print(f"Review applications at {page}{store.meta('page_token')}\n"
+          "The link is your key to that page, so keep it to yourself. Press Ctrl+C here to stop.")
+    if not config.wants_headless():
+        # Other accounts can see which commands run, with the addresses in them. So this key works only once.
+        webbrowser.open(page + once)
     if cfg.settings["watch_feed_boards"]:
         print("The first round of job boards takes about five minutes.")
     if again := read_again_if_changed(cfg, store):
         print(f"Your profile or answers changed, so {again} waiting application{'s are' if again > 1 else ' is'} filled in again.")
-    with Worker(cfg, store) as worker:
-        failures = 0
-        while True:
-            try:
-                idle, failures = worker.step() is None, 0
-            except Exception as err:  # for example, Chrome was updating. A pressed Submit is never retried.
-                failures += 1
-                if failures == 5:
-                    raise
-                print(f"Something went wrong, will try again: {str(err).splitlines()[0]}", file=sys.stderr)
-                time.sleep(30)
-                continue
-            if idle:
-                time.sleep(2)
+    with worker:
+        keep_working(worker)
 
 
 def _init(source: Path | None) -> None:
@@ -248,6 +311,9 @@ def command(args) -> int:
     if args.command == "init":
         _init(args.source)
         return 0
+    if args.command == "check":  # first, because these help most when something else is wrong
+        where = config.home() / log.NAME
+        print(f"{versions()}\nLog of `run`: {'~' / where.relative_to(Path.home()) if where.is_relative_to(Path.home()) else where}")
     cfg = config.load()
     if args.command == "find":
         _find(cfg.settings)
@@ -257,36 +323,46 @@ def command(args) -> int:
         if args.command == "run":
             port = cfg.settings["port"]
             if taken(port):
-                raise Stop(f"Port {port} is in use. If applybot is already running, open http://127.0.0.1:{port}. "
+                raise Stop(f"Port {port} is in use. If applybot is already running, open the link in its terminal window. "
                            "If not, set another port in settings.yaml.")
         if args.command != "rehearse" and no_screen():
             trouble.append("no screen found, so there is nowhere to show the application forms. Run this on a computer "
                            "with a desktop, or set APPLYBOT_HEADLESS=1 to work without a window.")
         if not cfg.settings["browser_path"] or Path(cfg.settings["browser_path"]).is_file():
-            trouble += filter(None, [browser_trouble(cfg.settings)])
+            try:
+                browser = browser_version(cfg.settings)
+            except Stop as err:
+                trouble.append(str(err))
         if trouble:
             raise Stop(config.listed(trouble))
         if args.command != "rehearse":
             for note in config.notes(cfg):
                 print(f"Note: {note}")
     if args.command == "check":
-        print("Ready to run.")
+        print(f"Browser: {browser}\nReady to run.")
     elif args.command == "rehearse":
         _rehearse(cfg, args.link, args.json)
     else:
         held = only_copy(cfg) if args.command == "run" else None  # noqa: F841
         store = Store(cfg.home / "applybot.db")
         if args.command == "run":
+            log.start(cfg.home)
+            log.say(f"started: {versions()}, {browser}")
             store.back_up_daily()
         finder.record_past(store, cfg.settings["already_applied"])
         if args.command == "add":
             return _add(store, args.links)
-        _run(cfg, store)
+        try:
+            _run(cfg, store)
+        except BaseException as err:
+            log.trouble("stopped", err)
+            raise
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="applybot", description=__doc__)
+    parser.add_argument("--version", action=Versions, nargs=0, help="show the versions to put in a bug report")
     sub = parser.add_subparsers(dest="command", required=True, metavar="command")
     p = sub.add_parser("init", help="create your private folder")
     p.add_argument("--from", dest="source", type=Path, metavar="FOLDER",
@@ -320,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Could not use {file}: {err}", file=sys.stderr)
         if "malformed" in str(err) or "not a database" in str(err):
             print(f"The file is damaged. If there is a {file.name}.1 next to it, that is a copy from an earlier day: move the "
-                  f"damaged file away and rename the copy to {file.name}.", file=sys.stderr)
+                  f"damaged file away, with any {file.name}-wal and {file.name}-shm, and rename the copy to {file.name}.", file=sys.stderr)
     except OSError as err:
         print(f"Could not finish: {err}", file=sys.stderr)
     except (KeyboardInterrupt, EOFError):

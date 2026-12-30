@@ -287,6 +287,17 @@ class Store:
                               if column == "prepared_at" else
                               f"SELECT COUNT(*) FROM jobs WHERE {column} >= ?", (since,)).fetchone()[0]
 
+    def failing_sites(self) -> list[str]:
+        """Sites where 4 of the last 5 forms could not be read or sent. A closed posting is no sign of trouble, and
+        neither is something that lies with you: a file that is missing, or no connection."""
+        with self.db() as db:
+            return [r[0] for r in db.execute(
+                "SELECT ats FROM (SELECT ats, status, ROW_NUMBER() OVER (PARTITION BY ats ORDER BY updated_at DESC) n FROM jobs"
+                " WHERE status IN ('questions','ready','yours','submitted','check','failed') AND source != 'past'"
+                " AND NOT (status = 'failed' AND (note LIKE '%posting is closed%' OR note LIKE '%could not be re%'"
+                " OR note LIKE '%is having trouble%' OR note LIKE '%résumé%' OR note LIKE '%browser window was closed%')))"
+                " WHERE n <= 5 GROUP BY ats HAVING SUM(status IN ('check','failed')) >= 4")]
+
     def applied_to(self, company: str, except_id: int) -> list[dict]:
         with self.db() as db:
             return [dict(r) for r in db.execute(

@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from conftest import force
+from conftest import force, visitor
 from applybot import finder, form
 from applybot.links import Link
 from applybot.store import file_hash, plan_hash
@@ -87,7 +87,10 @@ def web(cfg, store):
 
     class Web:
         base = f"http://localhost:{cfg.settings['port']}"
-        client = app.test_client()
+        client = visitor(app, store, base)
+
+        def new_tab(self):
+            return visitor(app, store, self.base)
 
         def get(self, path="/", **kw):
             return self.client.get(path, **{"base_url": self.base, **kw})
@@ -165,7 +168,7 @@ def test_other_host_names_are_refused(web, put, host):
 
 def test_port_80_works(cfg, store):
     cfg.settings["port"] = 80
-    assert create(cfg, store).test_client().get("/", base_url="http://localhost").status_code == 200
+    assert visitor(create(cfg, store), store, "http://localhost").get("/", base_url="http://localhost").status_code == 200
 
 
 def test_strange_addresses_are_not_found(cfg, web, put):
@@ -184,6 +187,40 @@ def test_errors_say_nothing_private(cfg, web, put, store, monkeypatch):
     res = web.get()
     assert res.status_code == 500 and b"secret" not in res.data and b"Traceback" not in res.data
     assert b"terminal" in res.data and res.headers["Cache-Control"] == "no-store"
+
+
+# -- other accounts on this computer --------------------------------------------
+
+def test_the_page_opens_only_with_the_key(cfg, store, put):
+    job_id = put(company="Secretcorp")
+    base, stranger = f"http://127.0.0.1:{cfg.settings['port']}", create(cfg, store).test_client()
+    for path in ("/", f"/job/{job_id}", f"/shot/{job_id}/preview", "/?live=1", "/?key=", "/?key=wrong", "/?key=%ff", "/nothing-here"):
+        res = stranger.get(path, base_url=base)
+        said = res.get_data(as_text=True)
+        assert res.status_code == 401 and "Set-Cookie" not in res.headers, path
+        assert "Open the link" in said and "Secretcorp" not in said and store.meta("page_token") not in said
+    # Even someone who learned the token can do nothing without having opened the link.
+    assert stranger.post(f"/job/{job_id}/move", data={"token": store.meta("page_token"), "do": "skip"}, base_url=base).status_code == 401
+    assert store.get(job_id)["status"] == "ready"
+
+    res = stranger.get(f"/?key={store.meta('page_token')}", base_url=base)
+    cookie = res.headers["Set-Cookie"]
+    assert res.status_code == 302 and res.headers["Location"] == "/"
+    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and str(cfg.settings["port"]) in cookie.split("=")[0]
+    assert "Secretcorp" in stranger.get("/", base_url=base).get_data(as_text=True)
+
+
+def test_the_key_is_no_use_under_another_name(cfg, store):
+    res = create(cfg, store).test_client().get(f"/?key={store.meta('page_token')}", base_url="http://evil.example:8765")
+    assert res.status_code == 403 and "Set-Cookie" not in res.headers
+
+
+def test_the_key_that_other_accounts_could_see_works_once(cfg, store):
+    app, base = create(cfg, store, once="abc"), f"http://127.0.0.1:{cfg.settings['port']}"
+    mine, other = app.test_client(), app.test_client()
+    assert mine.get("/?key=abc", base_url=base).status_code == 302 and mine.get("/", base_url=base).status_code == 200
+    assert other.get("/?key=abc", base_url=base).status_code == 401 and other.get("/", base_url=base).status_code == 401
+    assert mine.get("/?key=abc", base_url=base).status_code == 200
 
 
 # -- approving ---------------------------------------------------------------
@@ -296,7 +333,7 @@ def test_two_tabs_at_once_approve_one_of_the_two(web, put, store):
     for _ in range(8):
         job_id = put()
         data = web.form(job_id).data
-        tabs = [threading.Thread(target=web.client.application.test_client().post, args=(f"/job/{job_id}/save",),
+        tabs = [threading.Thread(target=web.new_tab().post, args=(f"/job/{job_id}/save",),
                                  kwargs=dict(data={**data, "a0": name, "a1": name, "do": "approve"}, base_url=web.base))
                 for name in ("Ann", "Bob")]
         [t.start() for t in tabs], [t.join() for t in tabs]
@@ -322,7 +359,7 @@ def test_remembering_does_not_undo_what_another_tab_saved(web, put, store, monke
     real, tab, answers = module.refresh_waiting, [], []
 
     def save_essay():
-        answers.append(web.client.application.test_client().post(
+        answers.append(web.new_tab().post(
             f"/job/{essay}/save", data={**essay_form, "a0": "My essay", "do": "save"}, base_url=web.base))
 
     def slow(cfg, s):
@@ -698,8 +735,8 @@ def test_many_links_still_get_an_answer(web, store):
 def test_page_opened_before_a_restart_still_works(cfg, web, put, store):
     job_id = put()
     data = {**web.form(job_id).data, "a1": "My essay"}
-    again = create(cfg, store).test_client()
-    assert again.post(f"/job/{job_id}/save", data={**data, "do": "save"}, base_url=web.base).status_code == 302
+    web.client.application = create(cfg, store)  # the same browser, with the same cookie
+    assert web.client.post(f"/job/{job_id}/save", data={**data, "do": "save"}, base_url=web.base).status_code == 302
     assert store.get(job_id)["answers"][1]["value"] == "My essay"
 
 
@@ -741,6 +778,30 @@ def test_list_says_when_a_daily_limit_holds_things_up(cfg, web, put):
     assert "limit" in web.text()
 
 
+def test_the_list_says_when_the_forms_of_a_site_stopped_working(web, put):
+    broken = "not working"
+    for note in ("no questions found on the page", "expected one submit button, found 0", "no application form on the page (the posting may be closed)"):
+        put("failed", ats="ashby", note=note)
+    for _ in range(4):  # nobody's fault, or yours
+        put("failed", ats="ashby", note="this posting is closed")
+        put("failed", ats="greenhouse", note="The site could not be reached.")
+        put("failed", ats="lever", note="no résumé in profile.yaml fits this job")
+        put("skipped", ats="ashby")
+    assert broken not in web.text()
+    put("check", ats="ashby")
+    assert "Ashby forms are not working" in web.text() and web.text().count(broken) == 1
+    put("ready", ats="ashby")
+    assert broken in web.text()  # 4 of the last 5
+    put("ready", ats="ashby")
+    assert broken not in web.text()
+
+
+def test_the_list_shows_what_the_worker_has_to_say(cfg, store):
+    app, base = create(cfg, store, lambda: ["Trouble since 03:12: <the disk is full>"]), f"http://localhost:{cfg.settings['port']}"
+    said = visitor(app, store, base).get("/", base_url=base).get_data(as_text=True)
+    assert "Trouble since 03:12: &lt;the disk is full&gt;" in said.split('id="live"')[1]
+
+
 @pytest.mark.parametrize("label, want", [
     ("Why us? (max 500 characters)", (500, "characters")), ("In 200 words or less, why?", (200, "words")),
     ("Describe a project (100-200 words)", (200, "words")), ("Up to 1,500 characters", (1500, "characters")),
@@ -774,6 +835,7 @@ def live(cfg, store):
         page.on("console", lambda m: page.errors.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: page.errors.append(str(e)))
         page.base, page.stop_server = f"http://localhost:{cfg.settings['port']}", server.shutdown
+        page.goto(f"{page.base}/?key={store.meta('page_token')}")
         yield page
         browser.close()
     server.shutdown()

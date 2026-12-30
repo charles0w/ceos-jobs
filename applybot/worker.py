@@ -1,6 +1,7 @@
 """The loop that reads forms, and submits the ones you approved. Nothing else submits."""
 from __future__ import annotations
 
+import functools
 import mimetypes
 import subprocess
 import sys
@@ -10,9 +11,9 @@ from pathlib import Path
 from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
 
-from . import form, links
+from . import form, links, log
 from .answers import as_list, missing
-from .config import Config, ConfigError, wants_headless
+from .config import Config, ConfigError, browser_options, wants_headless
 from .guard import Guard
 from .plan import resolve, same_question, still
 from .store import STATUS, Store, bytes_hash, file_hash, holds, midnight
@@ -24,6 +25,7 @@ SETTLE = 1200     # ms for a page to finish drawing its form
 
 TRY_AGAIN = 300  # seconds until a form that could not be reached is tried again
 GIVE_UP = 86400  # and for how long
+KEEP_PREVIEWS = 30 * 86400
 
 
 class Unreachable(Exception):
@@ -38,12 +40,27 @@ def notify(text: str) -> None:
                        check=False, capture_output=True)
 
 
-def _why(err: Exception) -> str:
+def why(err: Exception) -> str:
     if isinstance(err, (form.FormError, ConfigError)):
         return str(err)
+    if isinstance(err, OSError) and err.filename:
+        return f"{err.filename} could not be read ({err.strerror})."
     if type(err).__name__ == "TargetClosedError":
         return "The browser window was closed."
     return f"{type(err).__name__}: {(str(err).splitlines() or [''])[0]}"
+
+
+def logged(step):
+    """One line in the log for each form that is read or sent."""
+    @functools.wraps(step)
+    def timed(self, job: dict) -> str:
+        began, result = time.monotonic(), "ended with an error"
+        try:
+            result = step(self, job)
+            return result
+        finally:
+            log.say(f"job {job['id']} {job['ats']} {step.__name__}: {result}, {time.monotonic() - began:.1f} s")
+    return timed
 
 
 class Worker:
@@ -55,7 +72,9 @@ class Worker:
         self.reader = self.window = None  # hidden browser for reading, visible one for submitting
         self.open_pages: dict[int, object] = {}
         self.later: dict[int, tuple[float, float]] = {}  # job: (first time it could not be reached, when to try again)
+        self.trouble: tuple[float, str] | None = None  # since when nothing works, and why
         self._settle_interrupted()
+        self._drop_old_previews()
         for job in store.list("yours", "check"):
             if "browser window" in job["note"]:
                 store.move(job["id"], job["status"], as_of=job["updated_at"], note=still(job, (
@@ -70,6 +89,31 @@ class Worker:
             self.store.move(job["id"], "check", only_from=("submitting",),
                             note="Stopped while submitting. Check your email before trying again.")
 
+    def _drop_old_previews(self) -> None:
+        """A picture is about 0.6 MB, and nobody looks at these again. The ones taken after sending are kept, as proof."""
+        done = {job["id"] for job in self.store.list("submitted", "skipped", brief=True)}
+        for picture in self.shots.glob("*-preview.png"):
+            try:
+                if int(picture.name.split("-")[0]) in done and time.time() - picture.stat().st_mtime > KEEP_PREVIEWS:
+                    picture.unlink()
+            except (OSError, ValueError):
+                pass
+
+    def notes(self) -> list[str]:
+        """What to say at the top of the list. The review page asks, from its own thread."""
+        out = []
+        if self.trouble:
+            since, said = self.trouble
+            when = time.strftime("%H:%M" if since >= midnight() else "%B %d, %H:%M", time.localtime(since))
+            out.append(f"Trouble since {when}: {said} Applybot keeps trying. If this stays, start it again.")
+        resting = set(self.later)
+        if resting and (n := len(resting & {job["id"] for job in self.store.list("new", "approved", brief=True)})):
+            out.append(f"{n} form{'s' if n > 1 else ''} could not be reached. Applybot tries again every few minutes.")
+        if n := len(self.open_pages):
+            out.append(f"{n} browser window{'s' if n > 1 else ''} with a filled-in form {'are' if n > 1 else 'is'} open. A window "
+                       'closes when you press "I applied myself" or "Skip this job" on the page of its application.')
+        return out
+
     # -- browsers -------------------------------------------------------------
     def __enter__(self):
         self.pw = sync_playwright().start()
@@ -83,17 +127,24 @@ class Worker:
                 pass
         self.pw.stop()
 
-    def _launch_options(self) -> dict:
-        if path := self.cfg.settings.get("browser_path"):
-            return {"executable_path": path}
-        channel = self.cfg.settings.get("browser_channel")
-        return {"channel": channel} if channel else {}
+    def recover(self) -> None:
+        """Playwright does its work in a second program. When that one dies, every window goes with it and nothing
+        works until there is a new one."""
+        try:
+            self.pw.request.new_context().dispose()
+        except Exception as err:
+            if type(err).__name__ != "TargetClosedError":
+                return  # it is there, so leave the windows alone. You may be busy in one
+            self.__exit__()
+            self.reader = self.window = None
+            self.open_pages.clear()
+            self.__enter__()
 
     def _reading_page(self):
         """Ashby stores answers as they are typed, so reading a form happens behind the guard:
         nothing you wrote goes out before you approve it."""
         if self.reader is None or not self.reader.is_connected():
-            self.reader = self._start(lambda: self.pw.chromium.launch(headless=True, **self._launch_options()))
+            self.reader = self._start(lambda: self.pw.chromium.launch(headless=True, **browser_options(self.cfg.settings)))
         context = self.reader.new_context(viewport=VIEW, service_workers="block")
         guard = self.guard or Guard()
         guard.private = {str(v).lower() for k, v in (self.cfg.profile.get("identity") or {}).items()
@@ -113,7 +164,8 @@ class Worker:
         def start():
             context = self.pw.chromium.launch_persistent_context(
                 str(self.cfg.home / "browser"), headless=self.headless,
-                viewport=VIEW, **({"service_workers": "block"} if self.guard else {}), **self._launch_options())
+                viewport=VIEW, **({"service_workers": "block"} if self.guard else {}),
+                **browser_options(self.cfg.settings))
             if self.guard:
                 self.guard.attach(context)
             return context
@@ -149,6 +201,7 @@ class Worker:
         page.wait_for_timeout(SETTLE)
 
     # -- step 1: read and preview --------------------------------------------
+    @logged
     def prepare(self, job: dict) -> str:
         if job["ats"] not in links.AUTO | links.ASSISTED or not job["board"]:
             self.store.move(job["id"], "yours", only_from=("new",),
@@ -187,7 +240,8 @@ class Worker:
         except Unreachable as err:
             status = self._put_off(job, err, "new")
         except Exception as err:
-            status = self._fail(job, _why(err), "new")
+            log.trouble(f"job {job['id']}", err)
+            status = self._fail(job, why(err), "new")
         finally:
             try:
                 page.context.close()
@@ -210,10 +264,14 @@ class Worker:
         return "failed"
 
     # -- step 2: submit exactly what was approved -----------------------------
+    @logged
     def submit(self, job: dict) -> str:
         resume = Path(job["resume"])
         # The file is read once. What was checked here is what gets attached, even if you save a new version meanwhile.
-        data = resume.read_bytes() if resume.is_file() else None
+        try:
+            data = resume.read_bytes()
+        except OSError:
+            data = None
         if data is None or not holds(job, bytes_hash(data)) or missing(job["answers"]) \
                 or len({a["key"] for a in job["answers"]}) != len(job["answers"]):
             return self._again(job, "Your résumé or answers changed after you approved. Please review again.")
@@ -299,12 +357,13 @@ class Worker:
         except Unreachable as err:  # only opening the page raises it, so nothing was typed yet
             return self._put_off(job, err, "approved")
         except Exception as err:
+            log.trouble(f"job {job['id']}", err)
             if pressed:  # we cannot know whether it went through
                 self.store.move(job["id"], "check", only_from=("submitting",),
-                                note=f"Lost the page after pressing submit ({_why(err)}) "
+                                note=f"Lost the page after pressing submit ({why(err)}) "
                                      "Check your email before trying again.")
                 return "check"
-            return self._fail(job, _why(err), "approved")
+            return self._fail(job, why(err), "approved")
         finally:
             if not keep:
                 try:
@@ -350,9 +409,14 @@ class Worker:
             pass  # a missing picture must not change what happened
 
     def _close_finished(self) -> None:
-        """Close windows you no longer need, so an application you started over is not sent by hand as well."""
+        """Close windows you no longer need, so an application you started over is not sent by hand as well.
+        And notice the ones you closed yourself."""
         for job_id, page in list(self.open_pages.items()):
-            if (self.store.get(job_id) or {}).get("status") not in ("yours", "check"):
+            try:
+                page.wait_for_timeout(1)  # news from the browser only arrives while we listen
+            except Exception:
+                pass
+            if page.is_closed() or (self.store.get(job_id) or {}).get("status") not in ("yours", "check"):
                 del self.open_pages[job_id]
                 try:
                     page.close()

@@ -1,13 +1,15 @@
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from applybot import config, form, worker
+from applybot import cli, config, form, worker
 from applybot.links import Link
 from applybot.store import STATUS, Store
 
@@ -32,6 +34,18 @@ PROFILE = {
 def force(store, job_id, status, **fields):
     """Put a job in any state, past the rules, to test what happens from there."""
     return store._update(job_id, tuple(STATUS), None, {**fields, "status": status})
+
+
+def instead_of_sleeping(monkeypatch, do):
+    """Only where the loop waits. Threads left over from other tests sleep too."""
+    monkeypatch.setattr(cli, "time", SimpleNamespace(**{**vars(time), "sleep": do}))
+
+
+def visitor(app, store, base):
+    """A browser that has opened the link from the terminal."""
+    client = app.test_client()
+    assert client.get(f"/?key={store.meta('page_token')}", base_url=base).status_code == 302
+    return client
 
 
 @pytest.fixture(autouse=True)

@@ -16,7 +16,7 @@ from pathlib import Path
 from flask import Flask, abort, g, make_response, redirect, render_template, request, send_file, url_for
 from werkzeug.exceptions import HTTPException, InternalServerError
 
-from . import finder, links
+from . import finder, links, log
 from .answers import accept, missing, norm
 from .config import Config
 from .plan import MAYBE_SENT, refresh_waiting
@@ -42,7 +42,8 @@ CONSENT = re.compile(
     r"\b(consent|agree|certify|attest|acknowledge?ment|acknowledge|affirm|declare|authori[sz]e|opt[- ]?(in|out)|signature|sign|"
     r"accept|confirm|i understand|have read|(may|can) we|privacy (policy|notice)|terms (and|&|of))\b", re.I)
 ERRORS = {
-    403: "This page is out of date or was opened from somewhere else. Open it again from the address in the terminal.",
+    401: "Open the link that applybot shows in its terminal window. It holds the key to this page.",
+    403: "This page is out of date or was opened from somewhere else. Open the link in the terminal window again.",
     404: "There is nothing here.",
     413: "That was too much text to save.",
 }
@@ -145,7 +146,12 @@ def put_back(item: dict) -> tuple[list[tuple[str, str]], dict[int, str]]:
     return lost, choices
 
 
-def create(cfg: Config, store: Store) -> Flask:
+def same(given: str, secret: str) -> bool:
+    return secrets.compare_digest(given.encode("utf-8", "replace"), secret.encode())
+
+
+def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
+    """`notes` gives more to say at the top of the list. `once` is a key that opens the page a single time."""
     app = Flask(__name__, template_folder="templates", static_folder=None)
     serve = app.wsgi_app
 
@@ -158,7 +164,8 @@ def create(cfg: Config, store: Store) -> Flask:
     if not token:
         token = secrets.token_urlsafe(32)
         store.set_meta("page_token", token)
-    port = cfg.settings["port"]
+    port, unused = cfg.settings["port"], {once} - {""}
+    cookie = f"applybot_{port}"  # a browser sends the cookies of one port to all the others
     allowed = {h + end for h in ("127.0.0.1", "localhost") for end in ([f":{port}"] + ([""] if int(port) == 80 else []))}
     messages: deque[str] = deque(maxlen=20)  # shown once, on the next page
     one_at_a_time = threading.Lock()  # around every read-then-write of a job, including the ones a save fills in
@@ -171,8 +178,16 @@ def create(cfg: Config, store: Store) -> Flask:
         g.nonce = secrets.token_urlsafe(16)
         if request.host not in allowed:
             abort(403)
-        if request.method == "POST" and not secrets.compare_digest(request.form.get("token", "").encode("utf-8", "replace"),
-                                                                   token.encode()):
+        # And other accounts on this computer can open the page too. The key keeps them out.
+        if key := request.args.get("key"):
+            if same(key, token) or key in unused:
+                unused.discard(key)
+                answer = redirect(url_for("index"))  # so that the key does not stay in the address
+                answer.set_cookie(cookie, token, max_age=365 * 86400, httponly=True, samesite="Strict")
+                return answer
+        if not same(request.cookies.get(cookie, ""), token):
+            abort(401)
+        if request.method == "POST" and not same(request.form.get("token", ""), token):
             abort(403)
 
     @app.after_request
@@ -189,6 +204,8 @@ def create(cfg: Config, store: Store) -> Flask:
 
     @app.errorhandler(HTTPException)
     def error(err):
+        if cause := getattr(err, "original_exception", None):
+            log.trouble("review page", cause)
         text = ERRORS.get(err.code, "Something went wrong. The details are in the terminal window. "
                                     "Look at the list before you try again.")
         return page("error.html", err.code or 500, text=text, messages=[])
@@ -196,6 +213,7 @@ def create(cfg: Config, store: Store) -> Flask:
     @app.errorhandler(sqlite3.OperationalError)
     def trouble(err):
         app.logger.error("applybot.db: %s", err)
+        log.trouble("review page", err)
         if getattr(err, "sqlite_errorcode", 0) & 0xff != sqlite3.SQLITE_BUSY:
             return error(InternalServerError())
         return page("error.html", 503, text=BUSY, messages=[])
@@ -234,7 +252,9 @@ def create(cfg: Config, store: Store) -> Flask:
 
     @app.get("/")
     def index(keep: str = ""):
-        counts, s, today, waiting, everything = store.counts(), cfg.settings, midnight(), [], "all" in request.args
+        counts, s, today, waiting, everything = store.counts(), cfg.settings, midnight(), notes(), "all" in request.args
+        waiting += [f"{ats.title()} forms are not working. The site may have changed. Look for a newer version of applybot."
+                    for ats in store.failing_sites()]
         if counts.get("approved") and store.count_since("submitted_at", today) >= s["max_submitted_per_day"]:
             waiting.append(f"Daily limit reached ({s['max_submitted_per_day']} sent). Approved applications go out after midnight.")
         if counts.get("new") and store.count_since("prepared_at", today) >= s["max_prepared_per_day"]:

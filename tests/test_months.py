@@ -1,9 +1,13 @@
 """What happens to a program that runs for months: no wifi, a busy site, a full disk, a second copy."""
 import os
+import signal
 import sqlite3
+import subprocess
+import time
 
 import pytest
 
+from conftest import instead_of_sleeping
 from applybot import cli, worker as working
 from applybot.plan import read_again_if_changed
 from applybot.store import STEPS, NewerFile, Store, file_hash
@@ -60,6 +64,120 @@ def test_a_result_that_could_not_be_written_down_is_asked_about(worker, store, a
         worker.step()
     monkeypatch.undo()
     assert worker.step() is None and store.get(job_id)["status"] == "check" and len(site.received) == 1
+
+
+def run_until(worker, monkeypatch, steps):
+    """The loop of `run`, with the results of its steps given, until Ctrl+C. Returns how long it waited after each."""
+    waits, told, steps = [], [], iter(steps)
+
+    def step():
+        for result in steps:
+            if isinstance(result, Exception):
+                raise result
+            return result
+        raise KeyboardInterrupt
+
+    def sleep(seconds):
+        waits.append(seconds)
+        told.append(worker.notes())
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(worker, "step", step)
+        instead_of_sleeping(m, sleep)
+        cli.keep_working(worker)
+    return waits, told
+
+
+def test_trouble_never_ends_the_program(worker, monkeypatch):
+    full = sqlite3.OperationalError("database or disk is full")
+    waits, told = run_until(worker, monkeypatch, [full] * 7 + ["ready", None, AssertionError(), full])
+    assert waits == [30, 60, 120, 240, 480, 600, 600, 2, 30, 60]
+    assert all("Trouble since " in t[0] and "disk is full" in t[0] for t in told[:7]) and told[7] == []
+    assert "AssertionError" in told[8][0]
+
+
+def test_trouble_says_which_day_it_started(worker):
+    worker.trouble = time.mktime((2026, 3, 1, 3, 12, 0, 0, 0, -1)), "No space."
+    assert "Trouble since March 01, 03:12: No space." in worker.notes()[0]
+
+
+def test_a_resume_that_cannot_be_read_holds_up_only_its_own_job(worker, store, add, cfg, site):
+    job_id = add("greenhouse.html?1", "greenhouse")
+    worker.step()
+    approve(store, job_id)
+    other = add("greenhouse.html?2", "greenhouse")
+    (cfg.home / "resume.pdf").unlink()
+    (cfg.home / "resume.pdf").mkdir()  # there, but reading it fails, on every system and for every account
+    assert worker.step() == "new" and site.received == []
+    (cfg.home / "other.pdf").write_bytes(b"%PDF-1.4 other")
+    cfg.profile["resumes"] = [dict(path="resume.pdf", match="nothing"), dict(path="other.pdf")]
+    assert {worker.step(), worker.step()} == {"questions"}
+    assert (store.get(other)["status"], store.get(job_id)["status"]) == ("questions", "questions")
+
+
+def test_the_list_says_how_many_forms_wait_for_the_connection(worker, store, add):
+    first, second = add("greenhouse.html?1", "greenhouse"), add("greenhouse.html?2", "greenhouse")
+    for job_id in (first, second):
+        store.move(job_id, "new", apply_url="http://127.0.0.1:9/")
+    assert worker.notes() == []
+    worker.step(), worker.step()
+    assert worker.notes()[0].startswith("2 forms could not be reached")
+    store.move(first, "skipped")
+    assert worker.notes()[0].startswith("1 form could not be reached")
+
+
+def test_the_list_says_how_many_windows_are_open(worker, store, add):
+    jobs = []
+    for n in range(3):
+        jobs.append(add(f"greenhouse.html?{n}", "lever"))
+        worker.step()
+        approve(store, jobs[n])
+        assert worker.step() == "yours"
+    assert worker.notes()[0].startswith("3 browser windows with a filled-in form are open")
+    store.move(jobs[0], "submitted")
+    worker.step()
+    assert worker.notes()[0].startswith("2 browser windows")
+    page = worker.open_pages[jobs[1]]
+    page.context.new_cdp_session(page).send("Page.close")  # as when you close it yourself
+    for _ in range(50):
+        worker.step()
+        if worker.notes()[0].startswith("1 "):
+            break
+        time.sleep(0.1)
+    assert worker.notes()[0].startswith("1 browser window with a filled-in form is open")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sends a Unix signal")
+def test_the_helper_program_of_the_browser_can_die(worker, store, add, monkeypatch):
+    first, second = add("greenhouse.html?1", "greenhouse"), add("greenhouse.html?2", "greenhouse")
+    assert worker.step() == "questions"
+    ours = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()
+    [os.kill(int(pid), signal.SIGKILL) for pid in ours]
+    step, results = worker.step, []
+    monkeypatch.setattr(worker, "step", lambda: results.append(step()) or results[-1])
+
+    def sleep(seconds):
+        if seconds == 2:
+            raise KeyboardInterrupt
+    instead_of_sleeping(monkeypatch, sleep)
+    with pytest.raises(KeyboardInterrupt):
+        cli.keep_working(worker)
+    assert results == ["questions", None] and store.get(second)["status"] == "questions"
+
+
+def test_old_pictures_are_deleted(cfg, store, add):
+    shots = cfg.home / "screenshots"
+    shots.mkdir()
+    done, skipped, waiting, fresh = (add(f"x?{n}", "greenhouse") for n in range(4))
+    for job_id, status in ((done, "submitted"), (skipped, "skipped"), (waiting, "ready"), (fresh, "submitted")):
+        store.move(job_id, status)
+        for name in ("preview", "after"):
+            (shots / f"{job_id}-{name}.png").write_bytes(b"x")
+            if job_id != fresh:
+                os.utime(shots / f"{job_id}-{name}.png", (0, 0))
+    (shots / "mine-preview.png").write_bytes(b"x")
+    Worker(cfg, store)
+    assert {p.name for p in shots.iterdir()} == {f"{j}-after.png" for j in (done, skipped, waiting, fresh)} \
+        | {f"{waiting}-preview.png", f"{fresh}-preview.png", "mine-preview.png"}
 
 
 def test_only_one_copy_runs_on_a_folder(cfg):
