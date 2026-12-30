@@ -42,5 +42,5 @@ document.addEventListener('keydown', e => e.key === 'Escape' && shut());</script
 
 def lookup(label, *offered):
     """A box that offers whatever contains the typed words."""
-    return (SEARCH % ("found()", "found()")).replace("Location", label).replace(
+    return (SEARCH % ("found()", "found()")).replace("Location", label).replace("), 700)", "), 100)").replace(
         "<script>", f"<script>const found = () => {json.dumps(offered)}.filter(o => o.toLowerCase().includes($('m').value.toLowerCase()));")

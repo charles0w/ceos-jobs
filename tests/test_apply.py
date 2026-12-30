@@ -1,6 +1,8 @@
 """End to end in a real browser, against local copies of the forms."""
 from pathlib import Path
 
+import pytest
+
 from conftest import force
 from applybot.store import file_hash, plan_hash
 from applybot.worker import Worker
@@ -22,6 +24,7 @@ def index_of(job, label):
 REL = "Do you have any relatives employed by Acme?"
 
 
+@pytest.mark.real_waits
 def test_greenhouse_asks_then_submits_only_after_approval(worker, store, client, add, site):
     job_id = add("greenhouse.html", "greenhouse")
     assert worker.step() == "questions"
@@ -46,6 +49,7 @@ def test_greenhouse_asks_then_submits_only_after_approval(worker, store, client,
     assert worker.step() is None and len(site.received) == 1
 
 
+@pytest.mark.real_waits
 def test_ashby(worker, store, client, add, site):
     job_id = add("ashby.html", "ashby")
     assert worker.step() == "questions"

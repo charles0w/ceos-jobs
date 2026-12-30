@@ -48,10 +48,13 @@ def approve(store, job_id, **by_label):
 
 
 @pytest.fixture(autouse=True)
-def quick_pages(monkeypatch):
-    """Local pages are ready at once. Real ones need the pauses."""
-    monkeypatch.setattr(working, "SETTLE", 100)
-    monkeypatch.setattr(form, "LOOK", 100)
+def quick_pages(monkeypatch, request):
+    """Local pages are ready at once, real ones need the waits. Tests about timing, and one of each kind of
+    form from start to end, keep them: @pytest.mark.real_waits."""
+    if not request.node.get_closest_marker("real_waits"):
+        monkeypatch.setattr(working, "SETTLE", 100)
+        for name, ms in dict(LOOK=100, LIST=200, KEY=0, SEARCH=50, LEAVE=100).items():
+            monkeypatch.setattr(form, name, ms)
 
 
 @pytest.fixture

@@ -10,7 +10,13 @@ from pathlib import Path
 from .answers import Field, as_date, norm
 
 SCAN = (Path(__file__).parent / "scan.js").read_text(encoding="utf-8")
-LOOK = 500  # ms between looks at the page after pressing submit
+# Waits in ms, which real sites need. Most tests shorten them: see quick_pages in tests/conftest.py.
+LOOK = 500    # between looks at the page after pressing submit
+LIST = 1000   # for a dropdown to show its choices. One that shows none is a search box
+KEY = 25      # between keys typed into a search box
+SEARCH = 250  # between looks at what it offers
+LEAVE = 300   # for a page to react when a box is left, or a file attached
+PRESS = 5000  # for the submit button to become free, for example from under a banner
 OPTION = '[role="option"]:visible, .select__option:visible'
 SUBMIT = re.compile(r"^\s*submit( application| your application)?\s*$", re.I)
 # "Thank you for your interest" is not here: refusals say it too.
@@ -129,7 +135,7 @@ def read(page, plan: dict[str, dict] | None = None) -> list[Field]:
         f.n = seen[norm(f.label)]
         seen[norm(f.label)] += 1
         if f.kind == "combobox":
-            f.options = _choices(page, f, 6000 if (plan or {}).get(f.key, {}).get("options") else 1000)
+            f.options = _choices(page, f, 6000 if (plan or {}).get(f.key, {}).get("options") else LIST)
             if f.options and _is_multi(page, f):
                 f.kind = "checkboxes"  # a dropdown that takes several answers
         fields.append(f)
@@ -214,7 +220,7 @@ def fill(page, fields: list[Field], answers: list[dict], resume: dict | None, sa
                 given[f.key]["value"] = plan[f.key] = picked
     # Leaving a box makes Ashby save it. If pressing submit is what leaves it, the press is ignored.
     page.evaluate("document.activeElement && document.activeElement.blur()")
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(LEAVE)
     try:
         saves.settle()
     except FormError as err:
@@ -272,7 +278,7 @@ def _attach(page, f: Field, resume: dict) -> None:
         shown.wait_for(timeout=30000)
     except Exception:
         raise FormError(f"the site did not take {resume['name']}") from None
-    page.wait_for_timeout(1500 if "lever.co" in page.url else 300)  # Lever fills boxes from the file
+    page.wait_for_timeout(1500 if "lever.co" in page.url else LEAVE)  # Lever fills boxes from the file
 
 
 def _complaint(page, f: Field) -> str:
@@ -323,7 +329,7 @@ def _pick(page, f: Field, box, value: str) -> None:
             box.scroll_into_view_if_needed()
             box.click()
             box.fill("")
-            box.press_sequentially(typed, delay=25)
+            box.press_sequentially(typed, delay=KEY)
         texts, same = [], 0
         for _ in range(24):  # search boxes keep refining for a moment
             last, texts = texts, page.locator(OPTION).all_inner_texts()
@@ -339,7 +345,7 @@ def _pick(page, f: Field, box, value: str) -> None:
                 return
             if typed is not None and same >= (8 if texts else 12):  # it has had its time
                 break
-            page.wait_for_timeout(250)
+            page.wait_for_timeout(SEARCH)
         if typed is not None:
             offers = offers or list(dict.fromkeys(names))
     page.keyboard.press("Escape")
@@ -468,7 +474,7 @@ def submit_button(page):
     if complaints := flagged(page):
         raise FormError(f"the site already flags an answer: {'; '.join(filter(None, complaints)) or 'see the window'}")
     try:
-        button.click(trial=True, timeout=5000)  # everything a click needs, without the click
+        button.click(trial=True, timeout=PRESS)  # everything a click needs, without the click
     except Exception:
         if page.is_closed():
             raise

@@ -26,6 +26,8 @@ packages = ["applybot"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["real_waits: keep the waits that real sites need"]
+addopts = "--strict-markers"
 
 [tool.ruff.lint]
 select = ["F", "E9", "B"]  # mistakes only. Style is left to people

@@ -146,12 +146,14 @@ send = async () => { if (open) { document.body.append("We're updating your appli
   await post('/submitted', values()); done(); };</script>"""
 
 
+@pytest.mark.real_waits
 def test_answers_are_stored_only_after_approval_and_before_submit(try_form, site):
     job = try_form(RESUME + NAME + BUTTON + AUTOSAVE, "ashby")  # try_form checks nothing was sent before approval
     assert job["status"] == "submitted" and site.received[0] == {"op": "save", "id": "first_name", "value": "Sam"}
     assert "op" not in site.received[-1]
 
 
+@pytest.mark.real_waits
 def test_an_answer_the_site_could_not_store_stops_the_submit(try_form, worker, site, monkeypatch):
     real = worker._submitting_page
 
@@ -177,7 +179,7 @@ BLOCKED = """send = async () => { await post('/submitted', values()); document.b
 ])
 def test_how_the_answer_of_the_site_is_understood(try_form, monkeypatch, box, words, status):
     real = form.press_submit
-    monkeypatch.setattr(form, "press_submit", lambda *a: real(*a, wait_ms=2000))
+    monkeypatch.setattr(form, "press_submit", lambda *a: real(*a, wait_ms=1000))
     job = try_form(f"{NAME}{RESUME}{BUTTON}<script>{BLOCKED % (box, words)}</script>", "ashby")
     assert job["status"] == status and len(try_form.sent()) == 1
     if "could not" in words:
@@ -198,7 +200,8 @@ def test_answer_flagged_while_filling_is_not_submitted(try_form):
 
 @pytest.mark.parametrize("trap", ["<script>$('go').disabled = true</script>",
                                   '<div style="position:fixed;inset:0;z-index:9">We use cookies</div>'])
-def test_button_that_cannot_be_pressed(try_form, trap):
+def test_button_that_cannot_be_pressed(try_form, trap, monkeypatch):
+    monkeypatch.setattr(form, "PRESS", 1000)
     job = try_form(NAME + RESUME + BUTTON + trap)
     assert job["status"] == "yours" and "cannot be pressed" in job["note"] and try_form.sent() == []
 
@@ -246,10 +249,12 @@ HEIGHTS, CALIFORNIA = "Berkeley Heights, New Jersey, United States", "Berkeley, 
 
 
 @pytest.mark.parametrize("first, then, wanted, sent", [
-    ([HEIGHTS], [HEIGHTS, CALIFORNIA], "Berkeley", CALIFORNIA),                       # suggestions still loading
-    ([CALIFORNIA], ["Berkeley, Missouri, United States", CALIFORNIA], "Berkeley", None),  # more than one fits
+    # Better suggestions still on their way:
+    pytest.param([HEIGHTS], [HEIGHTS, CALIFORNIA], "Berkeley", CALIFORNIA, marks=pytest.mark.real_waits),
+    pytest.param([HEIGHTS], [HEIGHTS, CALIFORNIA], "Berkeley, California", CALIFORNIA, marks=pytest.mark.real_waits),
+    # And one more that fits as well:
+    pytest.param([CALIFORNIA], ["Berkeley, Missouri, United States", CALIFORNIA], "Berkeley", None, marks=pytest.mark.real_waits),
     ([HEIGHTS], [HEIGHTS], "Berkeley", None),
-    ([HEIGHTS], [HEIGHTS, CALIFORNIA], "Berkeley, California", CALIFORNIA),
 ])
 def test_search_box_waits_and_picks_the_right_place(try_form, first, then, wanted, sent):
     job = try_form(NAME + RESUME + SEARCH % (json.dumps(first), json.dumps(then)) + BUTTON, Location=wanted)
@@ -341,12 +346,18 @@ def test_a_box_for_numbers(try_form):
     assert (try_form.sent()[0]["gpa"], try_form.sent()[0]["m"]) == ("3.8", "3")
 
 
+TWO_BUTTONS = """<fieldset data-field-path="us"><label class="ashby-application-form-question-title">Are you legally authorized to work in the
+United States?</label><div role="group"><button type="button">Yes</button><button type="button">No</button><input type="checkbox" style="opacity:0"></div></fieldset>
+<script>document.querySelectorAll('[role=group] button').forEach(b => { b.onclick = () => b.setAttribute('aria-pressed', 'true'); });</script>"""
+
+
 def test_an_unknown_school_does_not_leave_its_list_over_the_next_question(try_form):
     """Greenhouse opens the whole list again when the box is emptied."""
     page = NAME + RESUME + lookup("School*", "Elsewhere").replace("if ($('m').value.length < 3) return;", "") \
-        + '<style>.menu { position: fixed; inset: 0; background: white; }</style>' + field("GPA", '<input id="gpa">') + BUTTON
+        + "<style>.menu { position: fixed; inset: 0; background: white; } #m { position: relative; z-index: 1; }</style>" + TWO_BUTTONS + BUTTON
     try_form(page, step=lambda job: None)
-    assert try_form.prepared["answers"][3]["value"] == "3.8" and "GPA" not in try_form.prepared["note"]
+    school, authorized = try_form.prepared["answers"][2:]
+    assert school["value"] is None and authorized["value"] == "Yes" and "authorized" not in try_form.prepared["note"]
 
 
 YEARS = """<div class="field"><label for="a">Start date year</label><select id="a"></select></div>
@@ -393,6 +404,7 @@ def test_two_groups_in_one_box(try_form, worker, store):
     assert try_form.sent() == [{"a1": True, "a2": False, "b1": False, "b2": True}]
 
 
+@pytest.mark.real_waits
 @pytest.mark.parametrize("delay", [300, 500, 600, 700, 900])
 def test_values_the_page_changes_late_are_not_submitted(try_form, delay):
     """A form that reads the résumé and fills in boxes a moment later."""
@@ -489,7 +501,7 @@ def test_a_job_that_may_have_been_sent_keeps_saying_so(try_form, worker, store, 
 @pytest.fixture
 def quick(monkeypatch):
     real = form.press_submit
-    monkeypatch.setattr(form, "press_submit", lambda *a: real(*a, wait_ms=2500))
+    monkeypatch.setattr(form, "press_submit", lambda *a: real(*a, wait_ms=1000))
 
 
 @pytest.mark.parametrize("posting", ["Thank you for your interest in Acme.", "Thank you for your application!",
