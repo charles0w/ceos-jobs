@@ -26,7 +26,9 @@ Three threads share the file: the worker (it owns the browser, so it is the main
 | `store.py` | The rows, the allowed moves, approving and claiming | Know why a job moves |
 | `web.py` | The only place where a person decides | Submit |
 | `finder.py`, `filters.py`, `names.py`, `links.py`, `net.py` | Finding jobs, politely | Touch a form |
+| `postings.py` | The text of a posting, and its sentences about who can apply | Skip or rank a job |
 | `rehearse.py` | A practice run on a throwaway queue | Send anything |
+| `log.py` | The log: numbers, kinds of errors and places in the code | Hold an answer, a question or a company |
 | `config.py`, `ask.py`, `cli.py` | Settings, first-time questions, commands | |
 
 ## Rules that hold, and what enforces each

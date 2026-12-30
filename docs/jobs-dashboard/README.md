@@ -6,7 +6,7 @@
 
 For how applybot itself is built, read [ARCHITECTURE.md](../ARCHITECTURE.md).
 
-The same goes for `db/`, `integration/` and `scripts/`. Applybot does not use them.
+The same goes for `db/`, `integration/` and the `.ts` files in `scripts/`. Applybot does not use them.
 
 What is still only design: résumé tailoring, Gmail tracking, the shared Postgres pipeline, and the
 `/applications` page in `ceos-enterprise`. Applybot keeps its own SQLite file and does not report to the

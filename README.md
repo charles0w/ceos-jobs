@@ -70,17 +70,19 @@ It lists anything missing or mistyped, and tests that the browser starts. Repeat
 
 ## Practice first
 
-This fills in a real form and presses the real button, but catches the application on your computer, so the employer never gets it:
+List the jobs that match your settings:
 
 ```bash
-uv run applybot rehearse "link to a Greenhouse or Ashby job"
+uv run applybot find
 ```
 
-To find such a link, run `uv run applybot find`. The jobs marked `*` are on a site applybot can fill in.
+The ones marked `*` are on a site applybot can fill in. Take the link of a Greenhouse or Ashby job, keep the quotes, and run:
 
-Keep the quotes around the link. It prints each answer and marks the questions you would still have to answer. It does not touch your job list.
+```bash
+uv run applybot rehearse "link to the job"
+```
 
-Some things still reach the site. Opening the form is an ordinary visit to the page. A box that suggests places or schools while you type sends what is typed into it, such as your city, to get the suggestions.
+This fills in the real form and presses the real button, but catches the application on your computer, so the employer never gets it. It prints each answer and marks the questions you would still have to answer. It does not touch your job list. What still reaches the site is the same as for a preview, see [Your data](#your-data).
 
 ## Use it
 
@@ -88,9 +90,13 @@ Some things still reach the site. Opening the form is an ordinary visit to the p
 uv run applybot run
 ```
 
-This opens the review page in your browser. Leave the terminal open. The page needs a key, so that other accounts on the same computer can't read or approve your applications. The key is in the link that the terminal shows. Your browser remembers it, so after the first time http://127.0.0.1:8765 works too. In another browser, open the link from the terminal again.
+This opens the review page in your browser. Leave the terminal open, and press Ctrl+C in it to stop. Applybot looks for jobs, reads their forms, and puts them on that page. For each one:
 
-Applybot looks for jobs and reads their forms. For each one you answer what it could not, then approve or skip. Above the questions it quotes sentences from the posting about who can apply, such as a graduation date or visa rules. It can miss some, so read the whole posting. Applybot never skips or ranks a job by them. When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there. Press Ctrl+C in the terminal to stop.
+1. **See whether you can apply.** The page quotes sentences from the posting about graduation dates, visa rules and the like. It can miss some, so read the whole posting. Applybot never skips or ranks a job by them.
+2. **Answer what applybot could not**, and check the rest.
+3. **Approve or skip.** When you approve, a browser window opens and fills in the form. Don't type in that window unless applybot asks you to finish there.
+
+It reads 25 new forms a day, newest postings first, so the first weeks work through a backlog. To have one read sooner, open it under "Waiting to be read" and press "Read this form next". You can also paste links to jobs you found yourself, or run `uv run applybot add "<link>" ...`. Those are read first and don't count toward the 25. Jobs on other sites are folded away under "Apply by hand".
 
 **It finds jobs only while it runs and your computer is awake.** After the computer wakes up, it catches up within minutes. A Mac on power stays awake with this instead:
 
@@ -100,15 +106,7 @@ caffeinate -is uv run applybot run
 
 Trouble, such as no connection or a full disk, does not end it. It keeps trying, and the top of the list says what is wrong and since when.
 
-| Command | What it does |
-|---|---|
-| `uv run applybot init` | Create your private folder. Never overwrites a file |
-| `uv run applybot init --from <folder>` | The same, copying settings files you already have |
-| `uv run applybot check` | Say what is missing from your setup |
-| `uv run applybot find` | List matching jobs from the shared list and `watch` without queueing them. `*` marks the ones applybot can fill in |
-| `uv run applybot add "<link>" ...` | Queue jobs you found yourself. You can also paste links on the page |
-| `uv run applybot rehearse "<link>"` | The same practice run as above |
-| `uv run applybot run` | Find, fill, and submit what you approve |
+**The page needs a key**, so that other accounts on the same computer can't read or approve your applications. The key is in the link that the terminal shows. Your browser remembers it, so after the first time http://127.0.0.1:8765 works too. In another browser, open the link from the terminal again.
 
 ## Settings
 
@@ -133,13 +131,11 @@ Jobs come from two places:
 - The [Simplify internship list](https://github.com/SimplifyJobs/Summer2027-Internships), checked every 10 minutes. It covers every kind of site, but usually lists a job a few hours after the employer posts it.
 - The Greenhouse, Ashby and Lever boards of every company that list links to, about 1,100, each checked directly every 15 minutes. This finds their new jobs within minutes. Set `watch_feed_boards: false` in `settings.yaml` to turn it off.
 
-It queues postings up to 90 days old on sites it can fill in, and up to 2 days old on the others. It reads 25 new forms a day, so the first weeks work through a backlog, newest first. You can change these numbers in `settings.yaml`.
-
-On the review page, jobs on other sites are folded away under "Apply by hand". When the employer takes a posting down before you answer, the job moves to "Stopped before sending".
+It queues postings up to 90 days old on sites it can fill in, and up to 2 days old on the others. You can change these numbers and the daily limits in `settings.yaml`. When the employer takes a posting down before you answer, the job moves to "Stopped before sending".
 
 A company the list does not know can go under `watch` in `settings.yaml`.
 
-To keep your private folder somewhere else, set the `APPLYBOT_HOME` environment variable to that folder.
+To copy settings files you already have into a new private folder, run `uv run applybot init --from <folder>`. To keep the private folder somewhere else, set the `APPLYBOT_HOME` environment variable to it.
 
 ## Your data
 
@@ -173,22 +169,10 @@ This repo is public. Never put your details in it, and don't post your private f
 
 **Reporting a bug.** [Open an issue](https://github.com/charles0w/ceos-jobs/issues/new/choose). The form asks for what `uv run applybot --version` prints and for the last lines of `applybot.log` in your private folder (`uv run applybot check` says where it is). The log holds times, job numbers and places in the code, but no answers, names or companies. Everyone can read an issue, so look over what you paste and leave out personal details.
 
-To update, run `git pull` and `uv sync`. To uninstall, delete this folder and your private folder.
+To update, run `git pull` and `uv sync`. Without git, download the ZIP again and run `uv sync` in the new folder. To uninstall, delete this folder and your private folder.
 
 ## For developers
 
-| File | Role |
-|---|---|
-| `applybot/answers.py` | Question to answer, or to "ask me" |
-| `applybot/scan.js`, `form.py` | Read, fill, verify and submit a form |
-| `applybot/worker.py` | The approval gate and daily limits |
-| `applybot/rehearse.py` | The guard that catches the application during a rehearsal |
-| `applybot/finder.py`, `filters.py`, `names.py`, `links.py`, `net.py` | Feed, company boards, pasted links |
-| `applybot/postings.py` | The text of a posting, and its sentences about who can apply |
-| `applybot/web.py` | Review page, reachable from this computer only |
-| `applybot/config.py`, `ask.py`, `cli.py` | Settings, first-time questions, commands |
-| `applybot/log.py` | The log, which never holds personal details |
-
-[ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together, and [CONTRIBUTING.md](CONTRIBUTING.md) how to change them. `docs/jobs-dashboard/`, `db/`, `integration/` and `scripts/` hold [design notes](docs/jobs-dashboard/README.md) for a larger project of the author's. Applybot does not use them.
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together, and [CONTRIBUTING.md](CONTRIBUTING.md) how to change them. `docs/jobs-dashboard/`, `db/`, `integration/` and the `.ts` files in `scripts/` belong to a larger project of the author's. Applybot does not use them.
 
 [MIT license](LICENSE). Not affiliated with any site or company named here.
