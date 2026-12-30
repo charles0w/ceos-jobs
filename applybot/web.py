@@ -18,7 +18,7 @@ from flask import Flask, abort, g, jsonify, make_response, redirect, render_temp
 from werkzeug.exceptions import HTTPException, InternalServerError
 
 from . import finder, links, log, postings
-from .answers import accept, missing, norm
+from .answers import LONGEST, accept, missing, norm
 from .config import Config
 from .names import same_company
 from .plan import MAYBE_SENT, refresh_waiting
@@ -55,6 +55,8 @@ CHANGED = "This application changed since you opened it. Nothing was sent. Check
 
 def limit(label: str) -> tuple[int, str] | None:
     """The longest answer a question allows, when it says so: "(max 200 words)" gives (200, "words")."""
+    if len(label) > LONGEST:
+        return None
     for m in re.finditer(r"(\d{1,3}(?:[.,]\d{3})+|\d+)[\s-]*(word|char)(?:acter)?s?\b", label, re.I):
         least = re.search(r"\b(at least|(no|not) (less|fewer|shorter) than|min(imum)?\b[^\d.,;!?]*|must exceed|"
                           r"(?<!no )(?<!not )(over|(more|longer|greater) than))\W*(of )?$", label[:m.start()], re.I) \

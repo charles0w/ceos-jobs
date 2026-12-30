@@ -54,6 +54,7 @@ DECLINE = re.compile(r"^(i )?(decline|prefer not|choose not|do not (wish|want|ca
                      r"( to)?( (answer|say|disclose|state|specify|respond|provide|share|self identify|identify))?\b")
 SKIP = re.compile(r"^(n/?a|not applicable|none|other|unknown|unsure|not sure|i('m| am) not sure|maybe.*|i don'?t know|"
                   r"other please (explain|specify)|my status .* is unknown)$")
+LONGEST = 2000  # characters in a question or a choice that the rules look at. Longer ones can take them minutes
 YES_NO = re.compile(r"\b(are|is|do|does|did|will|would|have|has|can|could|were) (you|your|there)\b")
 PRESENT = re.compile(r"\b(are|do|will|would|can) (you|there)\b|\bdoes your work authori[sz]ation require")  # "have you ever" and "did you" ask about the past
 OPEN_QUESTION = re.compile(r"^(please )?(which|what|when|where|why|how|describe|explain|list|specify|select|provide|is there)\b")
@@ -464,6 +465,8 @@ class Resolver:
 
     # -- built-in knowledge ---------------------------------------------------
     def _known(self, f: Field):
+        if max(map(len, [f.label, *f.options])) > LONGEST:
+            return None
         q = norm(f.label)
         if self._is_eligibility(q):
             return self._eligibility(f)

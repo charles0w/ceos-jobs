@@ -1,4 +1,5 @@
 """How answers are chosen. The questions themselves, with what each made-up person must answer, are in questions.yaml."""
+import time
 from copy import deepcopy
 
 import pytest
@@ -162,3 +163,10 @@ def test_accept_and_missing():
 def test_a_github_link_is_given_when_the_profile_has_one():
     profile = {**PROFILE, "identity": {**PROFILE["identity"], "github": "github.com/sam"}}
     assert ask("GitHub or portfolio link", profile=profile) == "github.com/sam"
+
+
+def test_very_long_choices_do_not_hold_up_the_worker():
+    """All other jobs wait while one form is read."""
+    start = time.monotonic()
+    assert ask("Are you authorized to work in the US?", "select", [f"{word} {'sponsor not are you ' * 500}" for word in YN]) is None
+    assert time.monotonic() - start < 1
