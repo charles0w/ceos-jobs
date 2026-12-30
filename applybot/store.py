@@ -234,7 +234,7 @@ class Store:
         if brief:  # `open` counts the same answers as missing()
             columns = """id, company, title, location, status, note, url, posted_at, updated_at,
                 CASE status WHEN 'questions' THEN (SELECT COUNT(*) FROM json_each(answers)
-                    WHERE json_extract(value, '$.required') AND COALESCE(json_extract(value, '$.value'), '') IN ('', '[]'))
+                    WHERE json_extract(value, '$.required') AND json_extract(value, '$.kind') != 'file' AND COALESCE(json_extract(value, '$.value'), '') IN ('', '[]'))
                 ELSE 0 END AS open"""
             order = """open, CASE WHEN status IN ('new', 'questions', 'ready', 'yours') THEN COALESCE(posted_at, found_at)
                        ELSE updated_at END DESC, updated_at DESC"""

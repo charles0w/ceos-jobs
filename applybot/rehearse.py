@@ -55,8 +55,7 @@ def run(cfg: Config, url: str) -> dict:
                 for _ in range(3):  # a sample answer can reveal a follow-up question
                     answers = job["answers"]
                     for a in missing(answers):
-                        if a["kind"] != "file":
-                            a["value"], a["source"] = sample(a), "sample"
+                        a["value"], a["source"] = sample(a), "sample"
                     store.approve(job, answers, file_hash(job["resume"]))
                     guard.caught.clear()  # reading the form also tries to save answers
                     report["result"] = worker.submit(store.get(job_id))

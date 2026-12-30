@@ -122,10 +122,16 @@ def test_only_a_clear_match_is_picked(texts, value, whole, hit):
     assert form._match(texts, value, whole) == hit
 
 
-def test_required_cover_letter_file_goes_to_you(try_form):
-    job = try_form(NAME + RESUME + '<div class="field" role="group" aria-labelledby="cl"><div id="cl">Cover Letter*</div>'
-                   '<input type="file" id="cover"></div>' + BUTTON)
-    assert job["status"] == "yours" and "Cover Letter" in job["note"]
+COVER = """<div class="field" role="group" aria-labelledby="cl"><div id="cl">Cover Letter*</div><input type="file" id="cover"></div>"""
+
+
+@pytest.mark.parametrize("ats, left", [("greenhouse", "Add the file (Cover Letter), press submit"),
+                                       ("lever", "Add the file (Cover Letter), solve the CAPTCHA, press submit")])
+def test_a_form_that_wants_another_file_is_filled_in_and_left_to_you(try_form, worker, ats, left):
+    job = try_form(NAME + RESUME + COVER + BUTTON, ats)
+    assert try_form.prepared["status"] == "ready"
+    assert job["status"] == "yours" and left in job["note"] and not try_form.sent()
+    assert worker.open_pages[job["id"]].locator("#first_name").input_value() == "Sam"
 
 
 # -- filling and submitting ------------------------------------------------------

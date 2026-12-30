@@ -1128,7 +1128,13 @@ def is_number(value) -> bool:
 
 
 def missing(answers: list[dict]) -> list[dict]:
-    return [a for a in answers if a["required"] and a["value"] in (None, "", [])]
+    """The questions you must answer before you can approve."""
+    return [a for a in answers if a["required"] and a["kind"] != "file" and a["value"] in (None, "", [])]
+
+
+def files_to_add(answers: list[dict]) -> str:
+    """Files the form insists on, other than the résumé. You add them yourself, in the browser window."""
+    return ", ".join(a["label"] for a in answers if a["required"] and a["kind"] == "file" and not a["value"])
 
 
 def accept(answer: dict, value) -> str | list[str] | None:

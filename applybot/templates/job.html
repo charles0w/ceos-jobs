@@ -12,8 +12,8 @@
   {% if grouped %}</legend>{% elif editable and a.kind != "file" %}</label>{% else %}</div>{% endif %}
   {% if a.help %}<p class="help" id="h{{ i }}">{{ a.help }}</p>{% endif %}
   {% if a.kind == "file" %}
-    <div>{{ resume if a.value else "Nothing will be attached" }}</div>
-    {% if i in need %}<p class="warn">Applybot cannot attach this file. Open the posting, apply there, then press "I applied myself" below.</p>{% endif %}
+    <div{% if a.required and not a.value %} class="warn"{% endif %}>{{ resume if a.value else "Nothing will be attached" if not a.required else
+      "You add this file yourself, in the browser window that opens when you approve" if editable else "You add this file yourself" }}</div>
   {% elif not editable %}<div class="answer">{{ (a.value|join(", ") if a.kind == "checkboxes" and a.value else "Ticked" if a.kind == "checkbox" and a.value else a.value) or "Left blank" }}</div>
   {% else %}
     {% if a.kind == "checkboxes" %}
@@ -81,11 +81,11 @@
   {% if editable %}
   <div class="bar">
     {% set what = "these answers and " + resume if attaches else "these answers" %}
-    <div class="dim">{% if alike %}Applybot will not send this one.{% elif assisted %}Approve opens the form in a browser window with {{ what }} filled in. You press submit there.
+    <div class="dim">{% if alike %}Applybot will not send this one.{% elif assisted or files %}Approve opens the form in a browser window with {{ what }} filled in. You {{ "add " ~ files ~ " and " if files }}press submit there.
       {% else %}Approve sends {{ what }} to {{ job.company }}. This cannot be undone.{% endif %}</div>
     {# Pressing Enter in a text box uses the first button, so that must never be Approve. #}
     <div class="buttons"><button name="do" value="save">Save, do not send</button>
-    {% if not alike %}<button class="go" name="do" value="approve">{{ "Approve and open the form" if assisted else "Approve and send" }}</button>{% endif %}</div>
+    {% if not alike %}<button class="go" name="do" value="approve">{{ "Approve and open the form" if assisted or files else "Approve and send" }}</button>{% endif %}</div>
   </div>
   {% endif %}
 </form>

@@ -630,10 +630,13 @@ def test_a_page_waits_only_so_long_for_another_program(web, put, store, monkeypa
     assert res.status_code == 503 and "Another program" in res.get_data(as_text=True)
 
 
-def test_a_file_only_you_can_attach_is_explained(web, put):
-    job_id = put("questions", [q("Transcript", "file")])
+def test_a_file_only_you_can_add_does_not_stop_approval(web, put, store):
+    job_id = put("ready", [q("Transcript", "file"), q("Resume", "file", "résumé")])
     page = web.text(f"/job/{job_id}")
-    assert "I applied myself" in page and "cannot attach" in page
+    assert "You add this file yourself" in page and "You add Transcript and press submit there" in page
+    assert "Approve and open the form" in page and "Approve and send" not in page
+    web.post(job_id, web.form(job_id).data, "approve")
+    assert store.get(job_id)["status"] == "approved"
 
 
 def test_long_answers(web, put, store):

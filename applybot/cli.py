@@ -24,7 +24,7 @@ from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
 
 from . import config, finder, links, log
-from .answers import missing
+from .answers import files_to_add, missing
 from .net import BadReply
 from .store import NewerFile, Store
 
@@ -289,7 +289,7 @@ def _rehearse(cfg, link: str, out: Path | None) -> None:
         label = a["label"] if missing([a]) or a["source"] == "sample" else a["label"][:80]
         print(f"  {'*' if a['required'] else ' '} {label}: {value or '(blank)'}"
               + (" [sample, needs your answer]" if a["source"] == "sample" else
-                 " [needs your answer]" if missing([a]) else ""))
+                 " [needs your answer]" if missing([a]) else " [you add this file]" if files_to_add([a]) else ""))
     print("No application was sent.")
 
 
@@ -302,6 +302,8 @@ def _why_it_ended(report: dict, link: str) -> str:
         return "The button was pressed, but no application was seen going out, so this form may not work with applybot."
     note = " ".join(s for s in re.split(r"(?<=\.) ", report["note"])
                     if not re.search("browser window|mark it submitted", s))
+    if not note and (files := files_to_add(report["answers"])):
+        return f"The form was filled in. You add a file yourself ({files}), so the practice ends here."
     if not note and links.parse(link).ats in links.ASSISTED:
         return "The form was filled in. On this site you solve the CAPTCHA and submit yourself, so the practice ends here."
     return note

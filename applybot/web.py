@@ -18,7 +18,7 @@ from flask import Flask, abort, g, jsonify, make_response, redirect, render_temp
 from werkzeug.exceptions import HTTPException, InternalServerError
 
 from . import finder, links, log, postings
-from .answers import accept, missing, norm
+from .answers import accept, files_to_add, missing, norm
 from .config import Config
 from .names import same_company
 from .plan import MAYBE_SENT, refresh_waiting
@@ -266,7 +266,7 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
         shots = [n for n in ("preview", "after") if (cfg.home / "screenshots" / f"{job_id}-{n}.png").exists()]
         return page("job.html", code, token=token, job=item, problem=problem, shots=shots, limit=limit,
                     input_type=input_type, memorable=memorable(item["answers"]), editable=item["status"] in EDITABLE,
-                    assisted=item["ats"] in links.ASSISTED, web_link=re.match(r"https?://", item["url"]),
+                    files=files_to_add(item["answers"]), assisted=item["ats"] in links.ASSISTED, web_link=re.match(r"https?://", item["url"]),
                     was=was, lost=lost, choices=choices, alike=alike(item["answers"]),
                     questions=sorted(numbered, key=lambda q: (q[0] not in need, not q[1]["required"])), need=need,
                     moves=buttons(item).items(),
@@ -375,7 +375,9 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
             answers = copy.deepcopy(before)
             try:
                 for i, a in enumerate(answers):
-                    if a["kind"] != "file" and (value := typed(a, i)) != a["value"]:
+                    if a["kind"] == "file":
+                        continue
+                    if (value := typed(a, i)) != a["value"]:
                         a["value"], a["source"] = value, "you" if value else "cleared"
                     elif approve and not value:
                         a["source"] = "cleared"  # you saw it blank and approved it, so it stays blank

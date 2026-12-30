@@ -12,7 +12,7 @@ from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
 
 from . import finder, form, links, log, postings
-from .answers import as_list, missing
+from .answers import as_list, files_to_add, missing
 from .config import Config, ConfigError, browser_options, wants_headless
 from .guard import Guard
 from .plan import resolve, same_question, still
@@ -232,9 +232,6 @@ class Worker:
             page.screenshot(path=self.shots / f"{job['id']}-preview.png", full_page=True)
             status = "questions" if missing(answers) else "ready"
             notes = [job["note"], "Preview: " + "; ".join(trouble) if trouble else ""]
-            if files := [a["label"] for a in missing(answers) if a["kind"] == "file"]:
-                status = "yours"  # only the résumé is ever attached, so this could never be completed here
-                notes.append(f"This form also needs a file that only you can add ({', '.join(files)}). Apply by hand.")
             self.store.move(job["id"], status, only_from=("new",), as_of=job["updated_at"], answers=answers, posting=posting, resume=str(resume),
                             resume_hash=file_hash(resume), prepared_at=time.time(),
                             note=" ".join(filter(None, notes)))
@@ -317,10 +314,12 @@ class Worker:
             if keys | saves.attached != set(plan):
                 return self._again(job, "The form changed after you approved. Please review again.")
 
-            if job["ats"] in links.ASSISTED:
+            files, assisted = files_to_add(job["answers"]), job["ats"] in links.ASSISTED
+            if files or assisted:
                 keep = True
-                return self._hand_over(job, page, "Filled in and waiting in the browser window. "
-                                                  "Solve the CAPTCHA, press submit, then mark it submitted here.")
+                left = ", ".join([f"add the file ({files})"] * bool(files) + ["solve the CAPTCHA"] * assisted)
+                return self._hand_over(job, page, f"Filled in and waiting in the browser window. {left[0].upper() + left[1:]}, "
+                                                  "press submit, then mark it submitted here.")
             if form.challenged(page):
                 keep = True
                 return self._hand_over(job, page, "A CAPTCHA appeared. Finish in the browser window.")

@@ -11,6 +11,7 @@ Applybot finds internship postings, opens the real application form, and fills i
 |---|---|
 | Greenhouse, Ashby | Fills the form, and submits it once you approve |
 | Lever | Fills the form after you approve, then leaves the window open. You solve the CAPTCHA and submit |
+| Any of these, when the form wants another file, such as a cover letter | Fills in the rest after you approve, then leaves the window open. You add the file and submit |
 | Workday and everything else | Lists the job so you can apply by hand |
 
 ## Before you use it
