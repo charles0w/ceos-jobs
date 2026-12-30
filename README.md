@@ -173,7 +173,7 @@ This repo is public. Never put your details in it, and don't post your private f
 
 **Reporting a bug.** [Open an issue](https://github.com/charles0w/ceos-jobs/issues/new/choose). The form asks for what `uv run applybot --version` prints and for the last lines of `applybot.log` in your private folder (`uv run applybot check` says where it is). The log holds times, job numbers and places in the code, but no answers, names or companies. Everyone can read an issue, so look over what you paste and leave out personal details.
 
-To update, run `git pull` and `uv sync`. To uninstall, delete this folder and your private folder.
+To update, stop applybot, then run `git pull` and `uv sync`. To uninstall, delete this folder and your private folder.
 
 ## For developers
 
