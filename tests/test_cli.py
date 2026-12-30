@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -480,6 +481,7 @@ def test_a_job_can_not_steer_the_terminal(cfg, capsys, monkeypatch):
     assert capsys.readouterr().out.startswith("  Acme ]0;x | Intern | | https://x.example/1\n")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="sends a Unix signal")
 def test_start_and_stop(cfg, site):
     """Really start it, load the page, press Ctrl+C the way a terminal does."""
     with socket.socket() as s:
@@ -541,7 +543,7 @@ def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeyp
     opened, cfg.settings["port"] = [], port
     cfg.settings.update(feed_url="", watch_feed_boards=False)  # the search goes on after the test, and must find nothing
     monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
-    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(**{**vars(sys), "platform": "darwin"}))  # Playwright asks sys too
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
     monkeypatch.setattr(cli, "look_once", lambda *_: threading.Event().wait())  # or its thread later looks for real
     monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
@@ -566,7 +568,7 @@ def test_on_linux_no_key_is_in_a_command_that_other_accounts_can_see(cfg, store,
         cfg.settings["port"] = s.getsockname()[1]
     opened = []
     monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
-    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(**{**vars(sys), "platform": "linux"}))  # Playwright asks sys too
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
     monkeypatch.setattr(cli, "look_once", lambda *_: threading.Event().wait())  # or its thread later looks for real
     monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
