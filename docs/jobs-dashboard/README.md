@@ -2,7 +2,9 @@
 
 > These are the author's planning notes for a larger personal project called "Jobs". They are kept for
 > reference. They are not instructions for using applybot, some parts were never built, and prices, links and
-> other facts may be out of date. To use the tool, read the [README](../README.md) at the top of the repo.
+> other facts may be out of date. To use the tool, read the [README](../../README.md) at the top of the repo.
+
+For how applybot itself is built, read [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 The same goes for `db/`, `integration/` and `scripts/`. Applybot does not use them.
 

@@ -169,6 +169,6 @@ To update, run `git pull` and `uv sync`. To uninstall, delete this folder and yo
 | `applybot/web.py` | Review page, reachable from this computer only |
 | `applybot/config.py`, `ask.py`, `cli.py` | Settings, first-time questions, commands |
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to run the tests. `docs/`, `db/`, `integration/` and `scripts/` hold [design notes](docs/README.md) for a larger project of the author's. Applybot does not use them.
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together, and [CONTRIBUTING.md](CONTRIBUTING.md) how to change them. `docs/jobs-dashboard/`, `db/`, `integration/` and `scripts/` hold [design notes](docs/jobs-dashboard/README.md) for a larger project of the author's. Applybot does not use them.
 
 [MIT license](LICENSE). Not affiliated with any site or company named here.
