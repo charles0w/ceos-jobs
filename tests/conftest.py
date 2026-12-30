@@ -7,9 +7,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from applybot import config, form, worker
+from applybot import config, form, worker as working
 from applybot.links import Link
-from applybot.store import STATUS, Store
+from applybot.store import STATUS, Store, file_hash, plan_hash
+from applybot.web import create
+
+from pages import HEAD
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -34,10 +37,20 @@ def force(store, job_id, status, **fields):
     return store._update(job_id, tuple(STATUS), None, {**fields, "status": status})
 
 
+def approve(store, job_id, **by_label):
+    job = store.get(job_id)
+    for a in job["answers"]:
+        if a["label"] in by_label:
+            a["value"], a["source"] = by_label[a["label"]], "you"
+        if not a["value"]:
+            a["source"] = "cleared"  # as the review page does
+    force(store, job_id, "approved", answers=job["answers"], approved_hash=plan_hash(job["answers"], file_hash(job["resume"]), job["key"]))
+
+
 @pytest.fixture(autouse=True)
 def quick_pages(monkeypatch):
     """Local pages are ready at once. Real ones need the pauses."""
-    monkeypatch.setattr(worker, "SETTLE", 100)
+    monkeypatch.setattr(working, "SETTLE", 100)
     monkeypatch.setattr(form, "LOOK", 100)
 
 
@@ -99,3 +112,42 @@ def add(store, site):
         return store.add(Link(ats, "acme", "1", url, url), company=company, title="Software Engineer Intern",
                          url=url, source="you", location=location)
     return _add
+
+
+@pytest.fixture
+def worker(cfg, store):
+    with working.Worker(cfg, store, headless=True) as w:
+        yield w
+
+
+@pytest.fixture
+def try_form(worker, store, add, site):
+    """Prepare a page, fill in what you would answer, approve, submit. Returns the job and what was sent."""
+    def run(html, ats="greenhouse", step=worker.submit, **answers):
+        site.pages["page.html"] = HEAD + html
+        job_id = add(f"page.html?{len(store.list('new', 'yours', 'check', 'submitted', 'failed'))}", ats)
+        worker.prepare(store.get(job_id))
+        run.prepared = store.get(job_id)
+        assert site.received == run.already, "something was sent before approval"
+        if run.prepared["status"] in ("ready", "questions"):
+            approve(store, job_id, **answers)
+            step(store.get(job_id))
+            run.already = list(site.received)
+        return store.get(job_id)
+    run.already = []
+    run.sent = lambda: [r for r in site.received if "op" not in r]
+    return run
+
+
+@pytest.fixture
+def client(cfg, store):
+    app = create(cfg, store)
+    client = app.test_client()
+    base = f"http://localhost:{cfg.settings['port']}"
+    page = client.get("/", base_url=base).get_data(as_text=True)
+    token = page.split('name="token" value="')[1].split('"')[0]
+
+    def post(path, **data):
+        return client.post(path, data={"token": token, **data}, base_url=base)
+    post.raw, post.base = client, base
+    return post

@@ -4,66 +4,13 @@ import os
 
 import pytest
 
-from conftest import force
+from conftest import approve, force
+from pages import BUTTON, NAME, RESUME, SEARCH, SINGLE, field, lookup
 from applybot import config, form
 from applybot.answers import missing
 from applybot.store import file_hash, plan_hash
 from applybot.plan import MAYBE_SENT, refresh_waiting
 from applybot.worker import Worker
-
-HEAD = """<!doctype html><title>Form</title><style>[hidden]{display:none}</style>
-<script>
-const $ = id => document.getElementById(id);
-const post = (path, data) => fetch(path, {method: 'POST', body: JSON.stringify(data)});
-const values = () => Object.fromEntries([...document.querySelectorAll('input[id],select[id],textarea[id]')]
-  .map(e => [e.id, e.type === 'file' ? (e.files[0] || {}).name : e.type === 'checkbox' ? e.checked : e.value]));
-const done = () => { document.body.innerHTML = '<h1>Thank you for applying</h1>'; };
-let send = async () => { await post('/submitted', values()); done(); };
-</script>"""
-NAME = """<div class="field"><label for="first_name">First Name*</label><input id="first_name"></div>"""
-RESUME = """<div class="field" role="group" aria-labelledby="rl" id="rbox"><div id="rl">Resume/CV*</div><input type="file" id="resume"></div>
-<script>$('resume').onchange = e => { const s = document.createElement('p'); s.textContent = e.target.files[0].name; $('rbox').after(s); }</script>"""
-BUTTON = """<button type="button" id="go" onclick="send()">Submit application</button>"""
-
-
-def field(label, control):
-    return f'<div class="field"><label for="{control.split(chr(34))[1]}">{label}</label>{control}</div>'
-
-
-@pytest.fixture
-def worker(cfg, store):
-    with Worker(cfg, store, headless=True) as w:
-        yield w
-
-
-@pytest.fixture
-def try_form(worker, store, add, site):
-    """Prepare a page, fill in what you would answer, approve, submit. Returns the job and what was sent."""
-    def run(html, ats="greenhouse", step=worker.submit, **answers):
-        site.pages["page.html"] = HEAD + html
-        job_id = add(f"page.html?{len(store.list('new', 'yours', 'check', 'submitted', 'failed'))}", ats)
-        worker.prepare(store.get(job_id))
-        run.prepared = store.get(job_id)
-        assert site.received == run.already, "something was sent before approval"
-        if run.prepared["status"] in ("ready", "questions"):
-            approve(store, job_id, **answers)
-            step(store.get(job_id))
-            run.already = list(site.received)
-        return store.get(job_id)
-    run.already = []
-    run.sent = lambda: [r for r in site.received if "op" not in r]
-    return run
-
-
-def approve(store, job_id, **by_label):
-    job = store.get(job_id)
-    for a in job["answers"]:
-        if a["label"] in by_label:
-            a["value"], a["source"] = by_label[a["label"]], "you"
-        if not a["value"]:
-            a["source"] = "cleared"  # as the review page does
-    force(store, job_id, "approved", answers=job["answers"], approved_hash=plan_hash(job["answers"], file_hash(job["resume"]), job["key"]))
-
 
 # -- reading -------------------------------------------------------------------
 
@@ -281,18 +228,6 @@ def test_same_label_twice(try_form):
 
 # -- exactly what was approved -------------------------------------------------------
 
-SINGLE = """<div class="field"><label id="ml" for="m">Pick one*</label><div class="select__control">
-<span id="one" class="select__single-value"></span><input id="m" role="combobox" aria-labelledby="ml"></div></div>
-<script>let picked = '';
-$('m').onclick = () => { shut(); const menu = document.createElement('div'); menu.className = 'menu';
-  for (const t of %s) { const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = t; menu.append(o);
-    o.onclick = () => { picked = t; shut(); $('one').textContent = t; }; }
-  document.body.append(menu); };
-const shut = () => document.querySelectorAll('.menu').forEach(m => m.remove());
-document.addEventListener('keydown', e => e.key === 'Escape' && shut());
-send = async () => { await post('/submitted', {picked}); done(); };</script>"""
-
-
 @pytest.mark.parametrize("options, wanted", [
     (["C", "C++", "C#"], "C#"), (["Below 3.0", "< 3.0", "> 3.0"], "> 3.0"), (["<5", "5+"], "5+"), (["-1", "1"], "1"),
 ])
@@ -307,14 +242,6 @@ def test_a_preselected_choice_that_only_looks_alike_is_replaced(try_form):
     assert job["status"] == "submitted" and try_form.sent()[0]["s"] == "> 3.0"
 
 
-SEARCH = """<div class="field"><label for="m">Location</label><input id="m" role="combobox"></div><script>
-const shut = () => document.querySelectorAll('.menu').forEach(m => m.remove());
-const draw = list => { shut(); const menu = document.createElement('div'); menu.className = 'menu';
-  for (const t of list) { const o = document.createElement('div'); o.setAttribute('role', 'option'); o.innerText = t;
-    o.onclick = () => { $('m').value = t.split('\\n')[0]; shut(); }; menu.append(o); } document.body.append(menu); };
-let later; $('m').oninput = () => { clearTimeout(later); if ($('m').value.length < 3) return;
-  draw(%s); later = setTimeout(() => draw(%s), 700); };
-document.addEventListener('keydown', e => e.key === 'Escape' && shut());</script>"""
 HEIGHTS, CALIFORNIA = "Berkeley Heights, New Jersey, United States", "Berkeley, California, United States"
 
 
@@ -328,12 +255,6 @@ def test_search_box_waits_and_picks_the_right_place(try_form, first, then, wante
     job = try_form(NAME + RESUME + SEARCH % (json.dumps(first), json.dumps(then)) + BUTTON, Location=wanted)
     assert [s["m"] for s in try_form.sent()] == ([sent] if sent else [])
     assert job["status"] == ("submitted" if sent else "yours")
-
-
-def lookup(label, *offered):
-    """A box that offers whatever contains the typed words."""
-    return (SEARCH % ("found()", "found()")).replace("Location", label).replace(
-        "<script>", f"<script>const found = () => {json.dumps(offered)}.filter(o => o.toLowerCase().includes($('m').value.toLowerCase()));")
 
 
 BERKELEY = "University of California, Berkeley"

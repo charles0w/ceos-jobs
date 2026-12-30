@@ -332,7 +332,7 @@ def _pick(page, f: Field, box, value: str) -> None:
             # Some school lists add the country and web address on lines of their own.
             names = [clean(t) if f.options else clean(t.strip().split("\n")[0]) for t in texts]
             hit = _match(names, value, whole=bool(f.options), settled=same >= 4, place=bool(PLACE.search(f.label)))
-            if hit is not None and names.count(names[hit]) > 1 and len({t for t, n in zip(texts, names) if n == names[hit]}) > 1:
+            if hit is not None and names.count(names[hit]) > 1 and len({t for t, n in zip(texts, names, strict=True) if n == names[hit]}) > 1:
                 hit = None  # one name, two countries
             if hit is not None and _click_option(page, hit, texts[hit]):
                 box.evaluate("(el, t) => el.setAttribute('data-applybot-picked', t)", names[hit])

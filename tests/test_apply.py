@@ -1,32 +1,9 @@
 """End to end in a real browser, against local copies of the forms."""
 from pathlib import Path
 
-import pytest
-
 from conftest import force
 from applybot.store import file_hash, plan_hash
-from applybot.web import create
 from applybot.worker import Worker
-
-
-@pytest.fixture
-def worker(cfg, store):
-    with Worker(cfg, store, headless=True) as w:
-        yield w
-
-
-@pytest.fixture
-def client(cfg, store):
-    app = create(cfg, store)
-    client = app.test_client()
-    base = f"http://localhost:{cfg.settings['port']}"
-    page = client.get("/", base_url=base).get_data(as_text=True)
-    token = page.split('name="token" value="')[1].split('"')[0]
-
-    def post(path, **data):
-        return client.post(path, data={"token": token, **data}, base_url=base)
-    post.raw, post.base = client, base
-    return post
 
 
 def form_data(job, **by_label):

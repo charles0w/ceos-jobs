@@ -15,7 +15,7 @@ Source = "https://github.com/charles0w/ceos-jobs"
 applybot = "applybot.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "pytest-xdist>=3.6"]
+dev = ["pytest>=8.0", "pytest-xdist>=3.6", "ruff>=0.15"]
 
 [build-system]
 requires = ["hatchling>=1.27"]
@@ -26,3 +26,6 @@ packages = ["applybot"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff.lint]
+select = ["F", "E9", "B"]  # mistakes only. Style is left to people

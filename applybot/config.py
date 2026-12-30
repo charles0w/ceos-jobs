@@ -134,7 +134,7 @@ def load() -> Config:
     profile, answers, settings = (_read(root / name) for name in FILES)
     defaults = yaml.safe_load((TEMPLATES / "settings.yaml").read_text(encoding="utf-8"))
     wrong: list[str] = []
-    for name, data in zip(FILES, (profile, answers, settings)):
+    for name, data in zip(FILES, (profile, answers, settings), strict=True):
         _typing(name, data, wrong)
     cfg = Config(root, _profile(profile, wrong), _answers(answers, wrong), _settings(settings, defaults, wrong))
     if wrong:

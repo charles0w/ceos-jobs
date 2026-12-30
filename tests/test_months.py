@@ -7,13 +7,6 @@ import pytest
 from applybot import cli, worker as working
 from applybot.plan import read_again_if_changed
 from applybot.store import STEPS, NewerFile, Store, file_hash
-from applybot.worker import Worker
-
-
-@pytest.fixture
-def worker(cfg, store):
-    with Worker(cfg, store, headless=True) as w:
-        yield w
 
 
 def approve(store, job_id):
