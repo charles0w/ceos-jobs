@@ -4,9 +4,14 @@
 uv sync
 uv run playwright install chromium
 uv run pytest -n 4
+uv run ruff check
 ```
 
 On Linux, add `--with-deps` if the browser does not start. To use a browser you already have, set `APPLYBOT_TEST_BROWSER` to its full path. The tests run against local copies of forms and never contact a real site.
+
+Local copies stay the same when a real site changes. So once a week, `scripts/canary.py` practises on one open internship on Greenhouse and one on Ashby, with a made-up person and nothing sent, and the end-to-end tests run in the Google Chrome that GitHub installs. When that fails, GitHub emails whoever last changed the schedule. It stops the weekly run after 60 days without a commit: start it again under Actions, "canary".
+
+Waits for real pages are named constants, and the tests shorten them. Mark a test about timing with `@pytest.mark.real_waits`.
 
 ## Rules that must not break
 

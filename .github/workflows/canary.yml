@@ -1,0 +1,41 @@
+# Notices when a real form or a new Chrome breaks applybot. Nothing is sent to an employer: see scripts/canary.py.
+# It depends on postings that are open today, so it never runs on a pull request.
+name: canary
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 13 * * 2"  # Tuesdays
+
+permissions:
+  contents: read
+
+jobs:
+  forms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked
+      - run: uv run playwright install --with-deps chromium
+      - run: uv run python scripts/canary.py
+
+  chrome:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      APPLYBOT_TEST_BROWSER: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked
+      - run: google-chrome --version
+      - run: uv run pytest -n 2 tests/test_apply.py

@@ -27,6 +27,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
+      - run: uv run ruff check
       - run: uv run playwright install --with-deps chromium
       - run: uv run pytest -n 2
       # The built package must bring its templates and scan.js along.

@@ -24,3 +24,15 @@ def test_only_these_files_come_near_the_submit_button():
                 assert not (isinstance(node, ast.Constant) and isinstance(node.value, str)
                             and "UPDATE jobs" in node.value), path
     assert used == ONLY
+
+
+def test_the_weekly_check_can_only_rehearse():
+    """It opens real forms by itself, so it gets no other way to them than rehearse.run, which blocks every write."""
+    tree = ast.parse((CODE.parent / "scripts/canary.py").read_text(encoding="utf-8"))
+    modules = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | \
+        {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert modules == {"__future__", "os", "sys", "tempfile", "pathlib", "yaml", "applybot"}
+    uses = {(n.value.id, n.attr) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
+    ours = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "applybot" for a in n.names}
+    assert ours == {"config", "finder", "links", "rehearse"} and {name for of, name in uses if of == "rehearse"} == {"run"}
+    assert {name for of, name in uses if of == "finder"} == {"USUAL", "fetch", "from_feed", "read_board"}  # all of them only read
