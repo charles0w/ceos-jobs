@@ -1,8 +1,10 @@
 """Rules about the code itself. A change that breaks one of these needs a very good reason."""
 import ast
+import re
 from pathlib import Path
 
 import applybot
+from applybot.store import FROM
 
 CODE = Path(applybot.__file__).parent
 # Who may use what leads to an application being sent.
@@ -44,3 +46,11 @@ def test_a_name_that_starts_with_an_underscore_stays_in_its_file():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             assert not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
                         and node.value.id in ours and node.attr.startswith("_")), f"{path.name}, line {node.lineno}"
+
+
+def test_the_diagram_in_the_docs_shows_only_moves_that_exist():
+    text = (CODE.parent / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
+    real = {(start, end) for end, starts in FROM.items() for start in starts} \
+        | {("questions", "approved"), ("ready", "approved"), ("approved", "submitting")}  # Store.approve and Store.claim
+    drawn = set(re.findall(r"^ +(\w+) --> (\w+):", text, re.M))
+    assert drawn and drawn <= real and {end for _, end in drawn} == {"approved", "submitting", *FROM}

@@ -21,6 +21,7 @@ Waits for real pages are named constants, and the tests shorten them. Mark a tes
 - Never press Submit twice.
 - No CAPTCHA solving, and nothing that hides the automation.
 - `guard.py` treats any request it does not recognize as a write, and blocks it. Don't loosen that.
+- The log holds numbers, kinds of errors and places in the code. Never an answer, a question, a company or the text of an error. See `log.py`.
 
 ## Add an answer rule
 
@@ -31,8 +32,6 @@ The rules are in `applybot/answers.py`. The questions they are tested with are i
 3. Add at least two look-alikes with `answer: ask`: questions with nearly the same words that your rule must leave blank. For "Are you at least 18 years old?" these are "Do you have 18 years of experience?" and "Are you at least 18 years old with a valid driver's license?".
 
 A test fails when two topics (permission to work, age, studies and so on) want the same question. Make your rule narrower then. A rule that is not sure returns nothing. A blank costs the person a few seconds, a wrong answer can cost them the job.
-
-- The log holds numbers, kinds of errors and places in the code. Never an answer, a question, a company or the text of an error. See `log.py`.
 
 ## Changes
 
