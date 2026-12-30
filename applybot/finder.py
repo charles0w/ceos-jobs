@@ -376,6 +376,8 @@ def add_link(store, url: str) -> tuple[int | None, str]:
     """Queue a link you pasted. Returns (job id, message)."""
     link = links.parse(url)
     if known := store.by_key(link.key):
+        if known["status"] == "new" and known["source"] != "you" and store.move(known["id"], "new", only_from=("new",), source="you"):
+            return known["id"], "already in your list, and now read next"
         return known["id"], f"already in your list ({STATUS[known['status']].lower()})"
     host = re.sub(r"^(www|jobs|careers)\.", "", urlsplit(url.strip()).hostname)
     link, final = resolve_board(store, link, host.split(".")[0])
@@ -474,7 +476,8 @@ def _check_feed(store, s: dict, log) -> None:
         rows, etag = fetch(s["feed_url"], store.meta("feed_etag"))
         if rows is None:
             return
-        items = from_feed(rows, s)
+        # The worker reads while we queue, and only so many a day. The feed has its oldest jobs first.
+        items = sorted(from_feed(rows, s), key=lambda i: -(i["posted_at"] or 0))
         learn_from_feed(store, rows, s)
         seen = {str(t).lower() for r in rows if isinstance(r, dict) for t in r.get("terms") or []}
         if s["term"] and not any(s["term"].lower() in t for t in seen):

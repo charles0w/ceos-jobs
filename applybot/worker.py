@@ -52,7 +52,7 @@ def window_closed(err: Exception) -> bool:
 
 def why(err: Exception) -> str:
     if isinstance(err, (form.FormError, ConfigError, Unreachable)):
-        return str(err)
+        return str(err)[:1].upper() + str(err)[1:]
     if isinstance(err, OSError) and err.filename:
         return f"{err.filename} could not be read ({err.strerror})."
     if window_closed(err):
@@ -123,7 +123,7 @@ class Worker:
             out.append(f"{n} form{'s' if n > 1 else ''} could not be reached. Applybot tries again every few minutes.")
         if n := len(self.open_pages):
             out.append(f"{n} browser window{'s' if n > 1 else ''} with a filled-in form {'are' if n > 1 else 'is'} open. A window "
-                       'closes when you press "I applied myself" or "Skip this job" on the page of its application.')
+                       'closes when you press "Mark submitted" or "Skip this job" on the page of its application.')
         return out
 
     # -- browsers -------------------------------------------------------------

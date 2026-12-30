@@ -18,7 +18,7 @@ from flask import Flask, abort, g, jsonify, make_response, redirect, render_temp
 from werkzeug.exceptions import HTTPException, InternalServerError
 
 from . import finder, links, log, postings
-from .answers import LONGEST, accept, files_to_add, missing, norm
+from .answers import LONGEST, accept, as_list, files_to_add, missing, norm
 from .config import Config
 from .names import same_company
 from .plan import refresh_waiting
@@ -28,6 +28,7 @@ EDITABLE = ("ready", "questions")
 # Button: (label, where it leads, from where). Nothing here can interrupt a job that is being sent.
 # None leads back to where its answers stand, so that nothing you typed is lost.
 MOVES = {
+    "next": ("Read this form next", "new", ("new",)),
     "edit": ("Stop, let me change it", None, ("approved",)),
     "retry": ("Read the form again", "new", ("failed", *EDITABLE)),
     "done": ("I applied myself", "submitted", ("yours", "check", "failed", *EDITABLE)),
@@ -104,6 +105,7 @@ def standing(item: dict) -> str:
 def buttons(item: dict) -> dict[str, str]:
     """The moves this job allows, with their labels. What the site confirmed cannot be undone, what you said can."""
     return {do: label for do, (label, _, origin) in MOVES.items() if item["status"] in origin
+            and (do != "next" or not (item["source"] == "you" or item["note"] or item["answers"]))  # those are next already
             and (do != "undo" or item["note"].startswith(SAID_SO))
             and (do != "retry_unsent" or item["answers"])}  # nothing was filled in, so nothing can start over
 
@@ -232,7 +234,7 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
             log.trouble("review page", cause)
         text = ERRORS.get(err.code, "Something went wrong. The details are in the terminal window. "
                                     "Look at the list before you try again.")
-        return page("error.html", err.code or 500, text=text, messages=[])
+        return page("error.html", err.code or 500, text=text, messages=[], locked=err.code == 401)
 
     @app.errorhandler(sqlite3.OperationalError)
     def trouble(err):
@@ -286,8 +288,8 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
         if counts.get("approved") and store.count_since("submitted_at", today) >= s["max_submitted_per_day"]:
             waiting.append(f"Daily limit reached ({s['max_submitted_per_day']} sent). Approved applications go out after midnight.")
         if counts.get("new") and store.count_since("prepared_at", today) >= s["max_prepared_per_day"]:
-            waiting.append(f"Daily limit reached ({s['max_prepared_per_day']} forms read). The rest are read after midnight. "
-                           "Links you paste are not limited.")
+            waiting.append(f"Daily limit reached ({s['max_prepared_per_day']} forms read). The rest are read after midnight. To have one read "
+                           'now, open it under "Waiting to be read" and press "Read this form next", or paste its link.')
 
         def group(name: str, *statuses: str, most: int = 200, also: list[dict] | tuple = ()):
             jobs = [*also, *(store.list(*statuses, limit=-1 if everything else most, brief=True) if statuses else ())]
@@ -434,6 +436,9 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
                 store.forget(company, everyone)
                 changed = True
             elif choice in ("company", "all") and a["value"] and a["key"] in allowed_keys:
+                if choice == "all" and names_company(" ".join(as_list(a["value"])), item["company"]):
+                    choice = "company"
+                    messages.append(f"Your answer to {a['label']!r} names {item['company']}, so it is remembered for {item['company']} only.")
                 store.save_answer(company if choice == "company" else everyone, a["value"])
                 changed = True
         return changed
@@ -455,6 +460,8 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
                 change = dict(note=f"{SAID_SO} {note}".strip(), submitted_at=time.time() if by_hand else None)
             else:
                 change = dict(note=note or (BY_HAND if to == "yours" else ""), submitted_at=None)
+            if do == "next":
+                change["source"] = "you"  # as if you had pasted its link: first in line, and past the daily limit
             if do not in buttons(item) or changed_since_shown(item) \
                     or not store.move(job_id, to, only_from=MOVES[do][2], as_of=item["updated_at"], **change):
                 text = f"Nothing was changed. This application is now: {STATUS[find(job_id)['status']]}."
@@ -462,7 +469,7 @@ def create(cfg: Config, store: Store, notes=list, once: str = "") -> Flask:
                     return jsonify(text=f"{item['company']}, {item['title']}: {text}"), 409
                 messages.append(text)
                 return redirect(url_for("job", job_id=job_id))
-        text = f"{STATUS[to]}: {item['company']}, {item['title']}"
+        text = f"{'Read next' if do == 'next' else STATUS[to]}: {item['company']}, {item['title']}"
         if on_the_list:
             return jsonify(text=text, undo=UNDO.get(do), seen=str(find(job_id)["updated_at"]))
         messages.append(text)

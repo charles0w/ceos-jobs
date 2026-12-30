@@ -47,14 +47,15 @@
   let last = live.innerHTML, turn = 0, ticks = 0;
 
   function show(html) {
-    const at = scrollY && [...live.querySelectorAll("li")].filter(li => li.getClientRects().length)
+    const over = live.querySelector("li:hover");  // you may be about to press its button
+    const at = (over || scrollY) && [...(over ? [over] : []), ...live.querySelectorAll("li")].filter(li => li.getClientRects().length)
       .map(li => [li, li.getBoundingClientRect().top]).filter(([, top]) => top >= 0);
     const open = [...live.querySelectorAll("details[open]")].map(d => d.id);
     const focus = live.contains(document.activeElement) && document.activeElement.id;
     live.innerHTML = last = html;
     open.forEach(id => { if ($(id)) $(id).open = true; });
     going.forEach(id => { if ($(id)) $(id).hidden = true; });
-    // The first row you were looking at stays where it is, whatever came or went above it.
+    // The row under the mouse, or else the first one in view, stays where it is, whatever came or went above it.
     const same = at && at.find(([li]) => $(li.id)?.parentElement.parentElement.id === li.parentElement.parentElement.id);
     if (same) scrollBy(0, $(same[0].id).getBoundingClientRect().top - same[1]);
     if (focus) $(focus)?.focus({preventScroll: true});

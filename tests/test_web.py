@@ -199,6 +199,7 @@ def test_the_page_opens_only_with_the_key(cfg, store, put):
         res = stranger.get(path, base_url=base)
         said = res.get_data(as_text=True)
         assert res.status_code == 401 and "Set-Cookie" not in res.headers, path
+        assert "<a " not in said  # it would lead back to this same page
         assert "Open the link" in said and "Secretcorp" not in said and store.meta("page_token") not in said
     # Even someone who learned the token can do nothing without having opened the link.
     assert stranger.post(f"/job/{job_id}/move", data={"token": store.meta("page_token"), "do": "skip"}, base_url=base).status_code == 401
@@ -652,6 +653,19 @@ def test_broken_characters_do_not_break_the_page(web, put):
 
 # -- remembering -------------------------------------------------------------
 
+def test_an_answer_that_names_the_company_is_not_remembered_for_others(web, put, store):
+    mine, other = put("questions", [q("Why us", "textarea")], company="Initech"), put("questions", [q("Why us", "textarea")], company="Globex")
+    page = web.post(mine, {**web.form(mine).data, "a0": "I love Initech.", "r0": "all"}, "save")
+    assert "names Initech" in web.text(page.location)
+    assert store.saved() == {"initech|why us": "I love Initech."} and store.get(other)["status"] == "questions"
+
+
+def test_a_waiting_job_can_be_read_next(web, put, store):
+    waits = [put("new", [], source="feed", posted_at=1e9 - i) for i in range(2)]
+    web.post(waits[1], web.form(waits[1], "move").data, "next", "move")
+    assert store.next("new")["id"] == waits[1] and "next" not in web.form(waits[1], "move").buttons
+
+
 def test_consent_and_unreadable_questions_cannot_be_remembered(web, put, store):
     answers = [q("I agree to the terms", "checkbox"), q("(question with no label, see the preview)"),
                q("Employer"), q("Employer", n=1), q("Fine")]
@@ -1039,6 +1053,18 @@ def test_new_rows_above_do_not_push_the_list_away(live, put):
     assert abs(row.bounding_box()["y"] - was) < 3
 
 
+def test_a_new_row_does_not_move_another_job_under_the_mouse(live, put):
+    for i in range(20):
+        put("questions", company=f"Co{i:02}", posted_at=1e9 - i)
+    live.goto(live.base)
+    at = live.get_by_role("button", name="Skip: Co03,").bounding_box()
+    live.mouse.move(at["x"] + 5, at["y"] + 5)
+    put("ready", company="Fresh")
+    look_again(live)
+    live.get_by_role("link", name="Fresh").wait_for()
+    assert "Co03" in live.evaluate("([x, y]) => document.elementFromPoint(x, y).ariaLabel", [at["x"] + 5, at["y"] + 5])
+
+
 def test_an_open_job_says_when_it_changed_or_applybot_stopped(live, put, store):
     job_id = put()
     live.goto(f"{live.base}/job/{job_id}")
@@ -1106,6 +1132,9 @@ def test_the_posting_is_quoted_above_the_questions(web, put):
     assert "It can miss some" in page and "Year of study or graduation:" in page and EVIL not in page
     assert "found no sentence" in web.text(f"/job/{put(posting='We build things.')}")
     assert "The posting says" not in web.text(f"/job/{put()}")
+    done = web.text(f"/job/{put('submitted', posting=said)}")  # nothing left to decide
+    assert "The posting says" not in done and "The whole posting" in done
+    assert "The posting says" in web.text(f"/job/{put('yours', [], posting=said)}")
 
 
 def test_earlier_long_answers_are_offered_under_an_empty_box(web, put, store):

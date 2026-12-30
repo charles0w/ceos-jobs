@@ -16,7 +16,7 @@ from .filters import DEGREE_NAMES, FIELDS, category_name, degree_name
 TEMPLATES = Path(__file__).parent / "templates"
 USUAL = yaml.safe_load((TEMPLATES / "settings.yaml").read_text(encoding="utf-8"))
 FILES = ("profile.yaml", "answers.yaml", "settings.yaml")
-BOARDS = ("greenhouse", "ashby", "lever")
+BOARDS = {"greenhouse": ".greenhouse.io/", "ashby": ".ashbyhq.com/", "lever": ".lever.co/"}
 YES_NO = {"work": ("us_authorized", "us_citizen", "permanent_resident", "us_person", "needs_sponsorship",
                    "needs_sponsorship_now", "over_18"),
           "education": ("enrolled",), "availability": ("relocate", "in_person")}
@@ -331,7 +331,8 @@ def _watch(value, wrong: list[str]) -> dict:
         if ats not in BOARDS:
             wrong.append(f"settings.yaml: watch can only check {', '.join(BOARDS)}, not {ats}")
         for board in out[ats]:
-            if not re.fullmatch(r"(eu/)?[\w. %-]+", links.board_name(ats, board)):
+            elsewhere = "://" in board and BOARDS.get(ats, "") not in board.lower()
+            if elsewhere or not re.fullmatch(r"(eu/)?[\w. %-]+", links.board_name(ats, board)):
                 wrong.append(f"settings.yaml: watch, {ats}: use the company's name from its link, or the link, not {board!r}")
     return out
 
@@ -385,8 +386,13 @@ def notes(cfg: Config) -> list[str]:
     if not TERM.fullmatch(cfg.settings["term"]):
         out.append(f"settings.yaml: the job feed has no term {cfg.settings['term']!r}. Write it like Summer 2027")
     out += _slips(cfg)
+    work, follows = cfg.profile.get("work") or {}, ()
+    if work.get("us_citizen") or work.get("permanent_resident"):
+        follows = YES_NO["work"][:-1]  # all but your age
+    elif work.get("needs_sponsorship") is False:
+        follows = ("needs_sponsorship_now",)
     blank = [f"{name}.{key}" for name in ("work", "education") for key in template[name]
-             if (cfg.profile.get(name) or {}).get(key) in (None, "", [])]
+             if (cfg.profile.get(name) or {}).get(key) in (None, "", []) and key not in follows]
     if blank:
         out.append(f"You left these blank, so you will be asked each time: {', '.join(blank)}")
     return out

@@ -666,6 +666,21 @@ def test_a_guessed_board_must_really_have_the_job(store, monkeypatch):
     assert finder.resolve_board(store, link, "Somebody Else") == (link, True)
 
 
+def test_the_newest_job_in_the_feed_is_queued_first(boards, store):
+    """The worker starts reading while the feed is still being queued, and the feed has its oldest jobs first."""
+    boards.pages["/feed"] = [row(url=f"https://jobs.ashbyhq.com/a{n}/{U[:-1]}{n}", date_posted=time.time() - (9 - n) * 86400) for n in range(4)]
+    boards.sweep()
+    assert [store.get(i)["key"][-1] for i in range(1, 5)] == ["3", "2", "1", "0"]
+
+
+def test_pasting_a_job_that_waits_to_be_read_puts_it_first(cfg, store):
+    jobs = [finder.queue(store, finder.from_feed([row(url=f"https://jobs.ashbyhq.com/acme/{U[:-1]}{n}")], cfg.settings)[0]) for n in range(2)]
+    old = next(i for i in jobs if i != store.next("new")["id"])
+    job_id, said = finder.add_link(store, store.get(old)["url"])
+    assert job_id == old and "read next" in said
+    assert store.next("new")["id"] == old and store.next("new")["source"] == "you"  # which no daily limit holds up
+
+
 def test_boards_behind_company_pages_are_learned_too(boards, store, monkeypatch):
     boards.pages["/feed"] = [row(url="https://hrt.example/jobs?gh_jid=77", company_name="HRT", terms=["Fall 2026"])]
     boards.pages["/greenhouse/wehrtyou"] = {"jobs": [gh(78)]}

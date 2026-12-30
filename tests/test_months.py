@@ -1,5 +1,6 @@
 """What happens to a program that runs for months: no wifi, a busy site, a full disk, a second copy."""
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -8,13 +9,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import instead_of_sleeping
+from conftest import instead_of_sleeping, visitor
 from applybot import cli, worker as working
 from applybot.config import ConfigError
 from applybot.form import FormError
 from applybot.links import Link
 from applybot.plan import read_again_if_changed
 from applybot.store import MAYBE_SENT, STEPS, NewerFile, Store, file_hash, midnight
+from applybot.web import create
 
 
 def approve(store, job_id):
@@ -216,6 +218,9 @@ def test_the_list_says_how_many_windows_are_open(worker, store, add):
         approve(store, jobs[n])
         assert worker.step() == "yours"
     assert worker.notes()[0].startswith("3 browser windows with a filled-in form are open")
+    app, base = create(worker.cfg, store), f"http://localhost:{worker.cfg.settings['port']}"
+    page = visitor(app, store, base).get(f"/job/{jobs[0]}", base_url=base).get_data(as_text=True)
+    assert all(f">{name}</button>" in page for name in re.findall('"(.+?)"', worker.notes()[0]))  # it names real buttons
     store.move(jobs[0], "submitted")
     worker.step()
     assert worker.notes()[0].startswith("2 browser windows")
