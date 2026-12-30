@@ -1,5 +1,6 @@
 """The text of a posting and the sentences quoted from it. No network: the sites' replies are written out here."""
 import html
+import json
 import re
 import time
 
@@ -81,6 +82,13 @@ def test_the_text_is_kept_with_the_job(bot, store, add, monkeypatch):
     store.move(job_id, "new")
     assert bot.prepare(store.get(job_id)) == "questions"
     assert store.get(job_id)["posting"] == "Applications close on January 31, 2027."
+
+
+def test_half_a_character_in_a_posting_does_not_stop_the_job(bot, store, add, monkeypatch):
+    """A site that cuts a text off in the middle of an emoji sends this."""
+    monkeypatch.setattr(postings, "read", lambda job: postings.plain(json.loads('"<p>Build robots \\ud83d</p>"')))
+    job_id = add("greenhouse.html", "greenhouse")
+    assert bot.prepare(store.get(job_id)) in ("ready", "questions") and store.get(job_id)["posting"] == "Build robots"
 
 
 def test_a_refusal_that_only_the_posting_has(bot, store, add, monkeypatch):
