@@ -321,7 +321,7 @@ def test_the_day_gets_its_copy_while_applybot_keeps_running(cfg, store, monkeypa
         raise KeyboardInterrupt
     monkeypatch.setattr(cli, "keep_working", keep_working)
     monkeypatch.setenv("APPLYBOT_HEADLESS", "1")
-    cfg.settings["port"] = 0
+    cfg.settings.update(port=0, feed_url="", watch_feed_boards=False)  # the search goes on after the test
     with pytest.raises(KeyboardInterrupt):
         cli._run(cfg, store)
     assert len(store.copies()) == 2

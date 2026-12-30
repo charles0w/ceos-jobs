@@ -510,6 +510,7 @@ def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeyp
         one.bind(("127.0.0.1", 0)), two.bind(("127.0.0.1", 0))
         port, second = one.getsockname()[1], two.getsockname()[1]
     opened, cfg.settings["port"] = [], port
+    cfg.settings.update(feed_url="", watch_feed_boards=False)  # the search goes on after the test, and must find nothing
     monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
     monkeypatch.setattr(cli, "look_once", lambda *_: None)
