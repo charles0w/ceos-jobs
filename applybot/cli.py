@@ -193,8 +193,9 @@ def _run(cfg, store) -> None:
     print(f"Review applications at {page}{store.meta('page_token')}\n"
           "The link is your key to that page, so keep it to yourself. Press Ctrl+C here to stop.")
     if not config.wants_headless():
-        # Other accounts can see which commands run, with the addresses in them. So this key works only once.
-        webbrowser.open(page + once)
+        # Other accounts can see which commands run, with the addresses in them. So this key works only once. On Linux they
+        # see it before the browser can use it, so there the first visit is with the link above.
+        webbrowser.open(page + once if sys.platform in ("darwin", "win32") else page.removesuffix("?key="))
     if cfg.settings["watch_feed_boards"]:
         print("The first round of job boards takes about five minutes.")
     if again := read_again_if_changed(cfg, store):

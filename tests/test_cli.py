@@ -494,6 +494,7 @@ def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeyp
         port, second = one.getsockname()[1], two.getsockname()[1]
     opened, cfg.settings["port"] = [], port
     monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
     monkeypatch.setattr(cli, "look_once", lambda *_: None)
     monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
@@ -510,6 +511,22 @@ def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeyp
         page.request("GET", opened[0].split(str(port))[1])
         return page.getresponse().status
     assert (status(), status()) == (302, 401)
+
+
+def test_on_linux_no_key_is_in_a_command_that_other_accounts_can_see(cfg, store, monkeypatch, capsys):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        cfg.settings["port"] = s.getsockname()[1]
+    opened = []
+    monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    monkeypatch.setattr(cli, "look_once", lambda *_: None)
+    monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        cli._run(cfg, store)
+    assert opened == [f"http://127.0.0.1:{cfg.settings['port']}/"]
+    assert f"{opened[0]}?key={store.meta('page_token')}" in capsys.readouterr().out
 
 
 # -- the questions init asks -----------------------------------------------------
