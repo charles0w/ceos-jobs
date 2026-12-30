@@ -24,7 +24,7 @@ SETTLE = 1200     # ms for a page to finish drawing its form
 
 
 TRY_AGAIN = 300  # seconds until a form that could not be reached is tried again
-GIVE_UP = 86400  # and for how long
+TRIES = 288      # and how often: a day's worth, not counting the hours a laptop sleeps
 KEEP_PREVIEWS = 30 * 86400
 
 
@@ -72,7 +72,7 @@ class Worker:
         self.reader = self.window = None  # hidden browser for reading, visible one for submitting
         self.open_pages: dict[int, object] = {}
         self.unsaid: list[int] = []  # jobs that were read since the last "14 to review"
-        self.later: dict[int, tuple[float, float]] = {}  # job: (first time it could not be reached, when to try again)
+        self.later: dict[int, tuple[int, float]] = {}  # job: (how often it could not be reached, when to try again)
         self.trouble: tuple[float, str] | None = None  # since when nothing works, and why
         self._settle_interrupted()
         self._drop_old_previews()
@@ -262,12 +262,11 @@ class Worker:
 
     def _put_off(self, job: dict, err: Exception, was: str) -> str:
         """Wifi drops and laptops wake up offline. Leave the job as it is, approval included, and try again later."""
-        now = time.time()
-        since, _ = self.later.get(job["id"], (now, 0))
-        if self.guard or now - since > GIVE_UP:  # a rehearsal has no later
+        tries = self.later.get(job["id"], (0, 0))[0] + 1
+        if self.guard or tries > TRIES:  # a rehearsal has no later
             self.later.pop(job["id"], None)
             return self._fail(job, str(err), was)
-        self.later[job["id"]] = since, now + TRY_AGAIN
+        self.later[job["id"]] = tries, time.time() + TRY_AGAIN
         return "later"
 
     def _fail(self, job: dict, note: str, was: str) -> str:

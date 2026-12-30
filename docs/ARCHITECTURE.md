@@ -41,6 +41,7 @@ Three threads share the file: the worker (it owns the browser, so it is the main
 | Consent is yours | A tick box, or anything that says "I agree", is never filled in from the profile or for another company |
 | What you typed is never replaced | `plan.resolve` keeps it, or leaves the question blank and shows what you had written |
 | Trouble with a site is not the job's fault | `Unreachable` leaves the job, and an approval, where they were |
+| Going back to an older copy of the file sends nothing again | `Store.back_up` takes the approvals out of the copy |
 
 `tests/test_rules.py` reads the source code and fails when another module starts using what leads to a submit. If you need to change that test, stop and think.
 

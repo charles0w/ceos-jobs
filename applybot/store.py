@@ -62,6 +62,7 @@ ALTER TABLE jobs ADD COLUMN posting TEXT NOT NULL DEFAULT '';
 """)
 # What the review page says about a job on any other site than those applybot fills in.
 BY_HAND = "This site is not supported yet. Open it and apply by hand."
+MAYBE_SENT = "This may already have been sent. Check your email before you apply again."
 SENT = ("approved", "submitting", "submitted", "check")  # counts as applied, to a company that limits how often you may
 LONG = 80  # characters that make an answer worth offering again
 COPIES = 3  # how many earlier copies of the file are kept, at most one a day
@@ -140,13 +141,16 @@ class Store:
         return [p for n in range(1, COPIES + 1) if (p := self.path.with_name(f"{self.path.name}.{n}")).exists()]
 
     def back_up(self) -> None:
-        """What you applied to and the answers you saved exist nowhere else."""
+        """What you applied to and the answers you saved exist nowhere else. A copy holds no approvals: by the time
+        you go back to it, those jobs may have been sent."""
         fresh = self.path.with_name(self.path.name + ".new")
         fresh.unlink(missing_ok=True)
         fresh.touch(mode=0o600)
         source, target = sqlite3.connect(self.path), sqlite3.connect(fresh)
         try:
             source.backup(target)
+            with target:
+                target.execute("UPDATE jobs SET status='ready', approved_hash=NULL, note=? WHERE status='approved'", (MAYBE_SENT,))
         finally:
             source.close()
             target.close()
@@ -294,11 +298,12 @@ class Store:
             return db.execute(f"UPDATE jobs SET {sets} WHERE {where}", args).rowcount == 1
 
     def count_since(self, column: str, since: float) -> int:
+        """Forms read or applications sent since then. What may have been sent counts as sent."""
         assert column in ("prepared_at", "submitted_at")
         with self.db() as db:
             return db.execute(f"SELECT COUNT(*) FROM jobs WHERE {column} >= ? AND source != 'you'"
                               if column == "prepared_at" else
-                              f"SELECT COUNT(*) FROM jobs WHERE {column} >= ?", (since,)).fetchone()[0]
+                              f"SELECT COUNT(*) FROM jobs WHERE {column} >= ?1 OR status = 'check' AND updated_at >= ?1", (since,)).fetchone()[0]
 
     def failing_sites(self) -> list[str]:
         """Sites where 4 of the last 5 forms could not be read or sent. A closed posting is no sign of trouble, and

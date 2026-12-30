@@ -9,7 +9,7 @@ import pytest
 
 from conftest import instead_of_sleeping
 from applybot import cli, worker as working
-from applybot.plan import read_again_if_changed
+from applybot.plan import MAYBE_SENT, read_again_if_changed
 from applybot.store import STEPS, NewerFile, Store, file_hash
 
 
@@ -30,7 +30,7 @@ def test_no_connection_costs_no_job_and_no_approval(worker, store, add, site, mo
     assert [worker.step() for _ in range(3)] == ["later", "later", None]  # each once, then it rests
     assert (store.get(sent)["status"], store.get(waiting)["status"]) == ("approved", "new")
     monkeypatch.setattr(working.Worker, "_open", staticmethod(goto))
-    worker.later = {i: (since, 0) for i, (since, _) in worker.later.items()}
+    worker.later = {i: (tries, 0) for i, (tries, _) in worker.later.items()}
     assert [worker.step() for _ in range(2)] == ["submitted", "questions"] and len(site.received) == 1
 
 
@@ -38,8 +38,20 @@ def test_a_site_that_never_answers_is_given_up_on(worker, store, add):
     job_id = add("greenhouse.html", "greenhouse")
     store.move(job_id, "new", apply_url="http://127.0.0.1:9/")
     assert worker.step() == "later"
-    worker.later[job_id] = (0, 0)
+    worker.later[job_id] = (working.TRIES, 0)
     assert worker.step() == "failed" and "could not be reached" in store.get(job_id)["note"]
+
+
+def test_a_laptop_that_slept_for_days_keeps_the_approval(worker, store, add, monkeypatch):
+    job_id = add("greenhouse.html", "greenhouse")
+    worker.step()
+    approve(store, job_id)
+    goto, now = working.Worker._open, time.time()
+    monkeypatch.setattr(working.Worker, "_open", staticmethod(
+        lambda page, job: goto(page, dict(job, apply_url="http://127.0.0.1:9/"))))
+    assert worker.step() == "later"
+    monkeypatch.setattr(working.time, "time", lambda: now + 3 * 86400)  # opened on Monday, before the wifi is back
+    assert worker.step() == "later" and store.get(job_id)["status"] == "approved"
 
 
 def test_a_result_that_could_not_be_written_down_is_asked_about(worker, store, add, site, monkeypatch):
@@ -216,6 +228,47 @@ def test_three_daily_copies_are_kept(store):
     assert [Store(p).meta("day") for p in store.copies()] == [4, 3, 2]
     if os.name != "nt":
         assert {p.stat().st_mode & 0o777 for p in store.copies()} == {0o600}
+
+
+def test_a_program_that_never_stops_still_makes_copies(store, cfg, monkeypatch):
+    store.back_up_daily()
+    os.utime(store.copies()[0], (0, 0))
+    monkeypatch.setattr(cli.finder, "sweep", lambda *_, **__: 0)
+    cli.look_once(store, cfg.settings)
+    assert len(store.copies()) == 2
+
+
+def test_going_back_to_a_copy_sends_nothing_a_second_time(worker, store, add, site):
+    job_id = add("greenhouse.html", "greenhouse")
+    worker.step()
+    approve(store, job_id)
+    store.back_up_daily()
+    assert worker.step() == "submitted"
+    os.replace(store.copies()[0], store.path)  # its side files are gone, as no program has it open
+    worker.store = Store(store.path)
+    job = worker.store.get(job_id)
+    assert (job["status"], job["approved_hash"], job["note"]) == ("ready", None, MAYBE_SENT)
+    assert worker.step() is None and len(site.received) == 1
+
+
+def test_a_changed_profile_reaches_every_job_when_it_was_interrupted(cfg, store, add, monkeypatch):
+    jobs = [add(f"x?{n}", "greenhouse") for n in range(2)]
+    for job_id in jobs:
+        store.move(job_id, "ready")
+        store.approve(store.get(job_id), [], "resume")
+    read_again_if_changed(cfg, store)
+    cfg.profile["identity"]["first_name"] = "Samuel"
+    move, left = store.move, [1]
+
+    def killed(*args, **fields):
+        if not left:
+            raise SystemExit
+        return left.pop() and move(*args, **fields)
+    with monkeypatch.context() as m, pytest.raises(SystemExit):
+        m.setattr(store, "move", killed)
+        read_again_if_changed(cfg, store)
+    read_again_if_changed(cfg, store)
+    assert [store.get(job_id)["status"] for job_id in jobs] == ["new", "new"]
 
 
 def test_an_update_reads_waiting_forms_again_but_not_approved_ones(worker, cfg, store, add):

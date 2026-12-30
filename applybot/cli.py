@@ -141,6 +141,7 @@ def look_once(store, settings: dict) -> None:
         if added := finder.sweep(store, settings, log=search_trouble):
             print(f"{added} new job{'s' if added > 1 else ''}")
             log.say(f"search: {added} new")
+        store.back_up_daily()  # here, because a program that runs for months starts only once
     except Exception as err:  # one bad round must not end the search
         print(f"Looking for jobs failed, will try again: {err}", file=sys.stderr)
         log.trouble("search", err)
@@ -396,7 +397,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Could not use {file}: {err}", file=sys.stderr)
         if "malformed" in str(err) or "not a database" in str(err):
             print(f"The file is damaged. If there is a {file.name}.1 next to it, that is a copy from an earlier day: move the "
-                  f"damaged file away, with any {file.name}-wal and {file.name}-shm, and rename the copy to {file.name}.", file=sys.stderr)
+                  f"damaged file away, with any {file.name}-wal and {file.name}-shm, and rename the copy to {file.name}. "
+                  "It does not know what you sent after it was made, so check your email before you approve anything.", file=sys.stderr)
     except OSError as err:
         print(f"Could not finish: {err}", file=sys.stderr)
     except (KeyboardInterrupt, EOFError):

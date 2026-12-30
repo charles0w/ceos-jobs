@@ -21,8 +21,8 @@ from . import finder, links, log, postings
 from .answers import accept, missing, norm
 from .config import Config
 from .names import same_company
-from .plan import MAYBE_SENT, refresh_waiting
-from .store import BY_HAND, STATUS, Store, file_hash, midnight
+from .plan import refresh_waiting
+from .store import BY_HAND, MAYBE_SENT, STATUS, Store, file_hash, midnight
 
 EDITABLE = ("ready", "questions")
 # Button: (label, where it leads, from where). Nothing here can interrupt a job that is being sent.
