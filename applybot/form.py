@@ -48,6 +48,7 @@ FLAGGED = ('[aria-invalid="true"]:visible, .helper-text--error:visible, [class*=
            ' [class*="errorsContainer"]:visible')
 # Ashby stores each answer as it is typed, and Greenhouse uploads the résumé at once.
 SAVES = re.compile(r"ApiSetFormValue|ApiCreateFileUpload|ApiAddManyFiles|ApiSubmitCandidate|amazonaws\.com|upload", re.I)
+STORES = re.compile(r"^https://jobs\.ashbyhq\.com/")  # its last request only names the stored form
 # Everything the form holds right now, as one text.
 CONTENTS = """() => JSON.stringify([...document.querySelectorAll(
   'input:not([type=hidden]),select,textarea,[contenteditable=true],[aria-pressed],.select__single-value,.select__multi-value__label')]
@@ -96,9 +97,11 @@ class Saves:
         else:
             setattr(self, what, getattr(self, what) + 1)
 
-    def settle(self, timeout: float = 30) -> None:
-        """Wait until everything typed so far is stored. Raises when the site did not take something."""
-        if not self.started and "ashbyhq.com" not in self.page.url:
+    def settle(self, given: bool, timeout: float = 30) -> None:
+        """Wait until everything filled in so far is stored. Raises when the site did not take something. Also when it was
+        `given` something and stored nothing: then we no longer know what it would send."""
+        stores = STORES.search(self.page.url)
+        if not self.started and not stores:
             return
         self.last = time.monotonic()  # the last box may not have started saving yet
         end = time.monotonic() + timeout
@@ -107,10 +110,12 @@ class Saves:
             if time.monotonic() > end:
                 raise FormError("the site is still saving your answers")
             self.page.wait_for_timeout(100)
-        done, lost = self.finished, self.lost
+        seen, done, lost = self.started, self.finished, self.lost
         self.started, self.finished, self.lost = 0, [], 0
         if lost or any(self._refused(r) for r in done):
             raise FormError("the site could not save one of the answers")
+        if stores and given and not seen:
+            raise FormError("the site did not store what was filled in, so it may have changed")
 
     @staticmethod
     def _refused(request) -> bool:
@@ -192,11 +197,22 @@ def fill(page, fields: list[Field], answers: list[dict], resume: dict | None, sa
     given = {a["key"]: a for a in answers}
     plan = {a["key"]: a.get("value") for a in answers}
     has = lambda f: f.kind != "file" and plan.get(f.key) not in BLANK
+
+    def settle(put: bool) -> None:
+        try:
+            saves.settle(put)
+        except FormError as err:
+            trouble["saving"] = str(err)
+
+    typed = attached = False
     # Files first: some forms read the résumé and overwrite other boxes with what they found.
     for f in fields:
         if f.kind == "file" and plan.get(f.key) and resume and f.key not in saves.attached:
             _attach(page, f, resume)
             saves.attached.add(f.key)
+            attached = True
+    if attached:
+        settle(True)  # apart from the rest, or a stored file would hide that no answer is stored
     for f in fields:
         if not has(f) or _gone(page, f):
             continue
@@ -204,6 +220,7 @@ def fill(page, fields: list[Field], answers: list[dict], resume: dict | None, sa
             if _holds(page, f, plan[f.key]):
                 continue
             _put(page, f, plan[f.key])
+            typed = True
         except FormError as err:
             if resume is None and err.offers is not None:
                 if note := _settle_search(page, f, given[f.key], err.offers):
@@ -221,10 +238,7 @@ def fill(page, fields: list[Field], answers: list[dict], resume: dict | None, sa
     # Leaving a box makes Ashby save it. If pressing submit is what leaves it, the press is ignored.
     page.evaluate("document.activeElement && document.activeElement.blur()")
     page.wait_for_timeout(LEAVE)
-    try:
-        saves.settle()
-    except FormError as err:
-        trouble["saving"] = str(err)
+    settle(typed)
     wrong = check(page, fields, answers)
     return list({**wrong, **trouble}.values())
 

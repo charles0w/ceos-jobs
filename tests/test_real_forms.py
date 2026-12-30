@@ -1,6 +1,7 @@
 """Behaviour seen on real Greenhouse and Ashby forms, and what the worker does when things go wrong."""
 import json
 import os
+import re
 
 import pytest
 
@@ -164,6 +165,33 @@ def test_an_answer_the_site_could_not_store_stops_the_submit(try_form, worker, s
     monkeypatch.setattr(worker, "_submitting_page", failing_page)
     job = try_form(RESUME + NAME + BUTTON + AUTOSAVE, "ashby")
     assert job["status"] == "yours" and "could not save" in job["note"] and try_form.sent() == []
+
+
+UPLOAD = "<script>$('resume').addEventListener('change', () => post('/ApiCreateFileUploadHandle', {op: 'upload'}));</script>"
+NOT_STORED = "the site did not store"
+
+
+@pytest.fixture
+def storing_site(monkeypatch):
+    """Our local pages count as a site that stores every answer as it is typed."""
+    monkeypatch.setattr(form, "STORES", re.compile(r"127\.0\.0\.1"))
+
+
+@pytest.mark.real_waits
+@pytest.mark.parametrize("page, status", [(UPLOAD + AUTOSAVE, "submitted"), (UPLOAD, "yours"), (AUTOSAVE, "yours")],
+                         ids=["stores everything", "stores the file only", "stores the text only"])
+def test_a_site_that_should_store_answers_and_does_not_is_an_error(try_form, storing_site, page, status):
+    """Ashby sends only the name of the saved form at the end, so an answer it did not store would be missing."""
+    job = try_form(RESUME + NAME + BUTTON + page, "ashby")
+    assert job["status"] == status and len(try_form.sent()) == (status == "submitted")
+    assert (NOT_STORED in job["note"]) == (status == "yours")
+    if "ApiSetFormValue" not in page:
+        assert NOT_STORED in try_form.prepared["note"]  # and you hear about it before you approve
+
+
+def test_a_form_without_an_answer_to_store_is_fine(try_form, storing_site):
+    try_form(field("Nickname", '<input id="nick">') + BUTTON, "ashby", step=lambda job: None)
+    assert (try_form.prepared["status"], try_form.prepared["note"]) == ("ready", "")
 
 
 BLOCKED = """send = async () => { await post('/submitted', values()); document.body.innerHTML = '<div class="%s">%s</div>'; };"""
