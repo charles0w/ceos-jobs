@@ -496,7 +496,7 @@ def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeyp
     monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
-    monkeypatch.setattr(cli, "look_once", lambda *_: None)
+    monkeypatch.setattr(cli, "look_once", lambda *_: threading.Event().wait())  # or its thread later looks for real
     monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
     for _ in range(2):  # the second time without a window
         with pytest.raises(KeyboardInterrupt):
@@ -521,7 +521,7 @@ def test_on_linux_no_key_is_in_a_command_that_other_accounts_can_see(cfg, store,
     monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
-    monkeypatch.setattr(cli, "look_once", lambda *_: None)
+    monkeypatch.setattr(cli, "look_once", lambda *_: threading.Event().wait())  # or its thread later looks for real
     monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
         cli._run(cfg, store)
