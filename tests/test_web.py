@@ -840,13 +840,10 @@ def test_list_says_when_a_daily_limit_holds_things_up(cfg, web, put):
 
 def test_the_list_says_when_the_forms_of_a_site_stopped_working(web, put):
     broken = "not working"
-    for note in ("no questions found on the page", "expected one submit button, found 0", "no application form on the page (the posting may be closed)"):
-        put("failed", ats="ashby", note=note)
+    for _ in range(3):
+        put("failed", ats="ashby", site_failed=True)
     for _ in range(4):  # nobody's fault, or yours
-        put("failed", ats="ashby", note="this posting is closed")
-        put("failed", ats="ashby", note=finder.TAKEN_DOWN)
-        put("failed", ats="greenhouse", note="The site could not be reached.")
-        put("failed", ats="lever", note="no résumé in profile.yaml fits this job")
+        put("failed", ats="ashby")
         put("skipped", ats="ashby")
     assert broken not in web.text()
     put("check", ats="ashby")

@@ -18,11 +18,11 @@ def test_only_these_files_come_near_the_submit_button():
             name = node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else None
             if name in ONLY:
                 used[name].add(path.name)
-        # Reaching the jobs table past Store is how a rule would be missed.
+        # Reaching the jobs table past Store is how a rule would be missed. And only Store.db(write=True) waits its turn.
         if path.name != "store.py":
             for node in ast.walk(tree):
                 assert not (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                            and "UPDATE jobs" in node.value), path
+                            and ("UPDATE jobs" in node.value or "BEGIN" in node.value)), path
     assert used == ONLY
 
 
