@@ -20,7 +20,7 @@ import yaml
 from applybot import ask, cli, config, finder
 from applybot.worker import Worker
 
-from conftest import PROFILE
+from conftest import PROFILE, instead_of_sleeping
 
 
 @pytest.fixture
@@ -481,6 +481,7 @@ def test_start_and_stop(cfg, site):
     assert " started: applybot " in log and " stopped: KeyboardInterrupt" in log and key not in log
 
 
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # how the search ends here
 def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeypatch, capsys):
     with socket.socket() as one, socket.socket() as two:
         one.bind(("127.0.0.1", 0)), two.bind(("127.0.0.1", 0))
@@ -489,6 +490,7 @@ def test_the_page_opens_by_itself_with_a_key_that_works_once(cfg, store, monkeyp
     monkeypatch.delenv("APPLYBOT_HEADLESS", raising=False)
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
     monkeypatch.setattr(cli, "look_once", lambda *_: None)
+    instead_of_sleeping(monkeypatch, lambda _: sys.exit())  # ends the search, or it would ask real sites during later tests
     monkeypatch.setattr(cli, "keep_working", lambda worker: (_ for _ in ()).throw(KeyboardInterrupt))
     for _ in range(2):  # the second time without a window
         with pytest.raises(KeyboardInterrupt):
